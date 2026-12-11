@@ -3,7 +3,7 @@
 > A safe Windows C: drive cleanup workflow — **measure / scan / delete** with **red lines**, a **pitfalls checklist**, and a **bounded scan time budget**.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-yellow)
-![Version](https://img.shields.io/badge/version-1.11.0-blue)
+![Version](https://img.shields.io/badge/version-1.12.0-blue)
 ![Stages](https://img.shields.io/badge/stages-6%2B-orange)
 ![Pitfalls](https://img.shields.io/badge/pitfalls-15-red)
 
@@ -21,7 +21,7 @@ This skill encodes "what not to touch" and "how to touch what you can" as a **re
 - 💬 **WeChat cleanup sub-module** — 4 scripts: backup redundancy detection / md5 content dedup / safe recycle execution
 - ↩️ **Fully reversible** — every delete lands in the Windows Recycle Bin, recoverable on misclick
 - 🛡️ **Recycle-bin-first policy** — v1.3.0+: every file goes to the Recycle Bin first and you empty it manually; direct permanent deletion is strictly forbidden (no `rm -rf`, no `del /S /Q`)
-- ⏱️ **Bounded scan (v1.11.0)** — `--max-seconds N` stops a long inventory on time and marks the result `scan.complete=false` in JSON plus a bilingual HTML warning; a partial result can never masquerade as a clean full scan
+- ⏱️ **Resumable scan budget (v1.12.0)** — `--max-seconds N` pauses long inventories only BETWEEN targets and saves a checkpoint; re-run (no `--fresh`) resumes, big directories are always scanned in full and never truncated; correctness beats speed
 - 🌐 **Dual-publish** — GitHub (English, this repo) + SkillHub (Chinese, same slug)
 
 ## 30-second quickstart
@@ -33,7 +33,8 @@ python scripts/measure_free.py
 
 # 3) Scan safe targets (read-only); optional time cap for huge trees
 python scripts/scan_safe_targets.py
-python scripts/scan_safe_targets.py --max-seconds 120 --html scan_report.html
+python scripts/scan_safe_targets.py --max-seconds 120 --html scan_report.html   # pause at target boundary
+python scripts/scan_safe_targets.py --html scan_report.html                     # re-run to resume from checkpoint
 
 # 4) Optional: WeChat cleanup quartet
 python scripts/wechat_analyze.py             # whole-tree inventory

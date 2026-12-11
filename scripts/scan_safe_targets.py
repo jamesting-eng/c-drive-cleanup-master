@@ -2,33 +2,6 @@ import os, sys, json, argparse, time
 
 from _cli_utils import Progress, friendly_error, error_code, load_locale
 
-
-class TimeBudget:
-    """Optional hard cap for a read-only scan.
-
-    A huge tree (WinSxS, cloud-drive junctions, tens of GB of WeChat data) can
-    take a long time.  The progress heartbeat already proves it is not hung;
-    this budget additionally lets the caller STOP after N seconds.  On expiry
-    the result is explicitly marked partial -- never silently presented as a
-    complete scan, so nobody deletes based on a half-finished inventory.
-    """
-    def __init__(self, seconds):
-        self.limit = seconds if seconds > 0 else 0
-        self.deadline = time.monotonic() + seconds if seconds > 0 else None
-        self.timed_out_paths = []
-        self.skipped_paths = []
-
-    def expired(self):
-        return self.deadline is not None and time.monotonic() >= self.deadline
-
-    def note_timeout(self, path):
-        if path not in self.timed_out_paths:
-            self.timed_out_paths.append(path)
-
-    def note_skipped(self, path):
-        if path not in self.skipped_paths:
-            self.skipped_paths.append(path)
-
 # Bulk-safe roots: deletable wholesale (these are caches/temp/logs, not live data)
 SAFE_ROOTS = [
     r"C:\Windows\Temp",
@@ -58,11 +31,63 @@ WPS_CACHE_GLOBS = [
     r"AppData\Local\kingsoft\WPS Cloud Files\userdata\*\filecache\cachedata",
 ]
 
+STATE_VERSION = 1
+DEFAULT_STATE = "scan_state.json"
 
-def dir_size(path, errors=None, budget=None):
+
+def new_state():
+    return {
+        "version": STATE_VERSION,
+        "categories": {},
+        "programdata_junk": {"bytes": 0, "count": 0, "sample": []},
+        "errors": [],
+        "done_keys": [],
+        "total_bytes": 0,
+    }
+
+
+def load_state(path):
+    """Load a checkpoint. Corrupt or wrong-version state is ignored, never trusted."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        if (s.get("version") == STATE_VERSION
+                and isinstance(s.get("done_keys"), list)
+                and isinstance(s.get("categories"), dict)
+                and isinstance(s.get("total_bytes"), int)):
+            return s
+    except Exception:
+        pass
+    return None
+
+
+def save_state(path, state):
+    """Atomic checkpoint write so an interrupted run never leaves half JSON."""
+    if not path:
+        return
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def dir_size(path, errors=None):
+    """Traverse the ENTIRE directory. No file cap, no time truncation.
+
+    A huge tree (WinSxS, cloud-drive junctions, tens of GB of WeChat data) can
+    take minutes. That is expected: the heartbeat proves it is not hung and a
+    big directory is exactly where the junk hides. We never stop mid-directory.
+    The optional --max-seconds budget is checked BETWEEN targets only, so a
+    paused run resumes at the next target rather than dropping a half-scanned
+    one (see main).
+    """
     tot = 0
     prog = Progress(os.path.basename(path) or path)
-    checked = 0
     try:
         for root, _, files in os.walk(path):
             for f in files:
@@ -75,21 +100,64 @@ def dir_size(path, errors=None, budget=None):
                     if errors is not None:
                         errors.append({"path": fp, "code": error_code(e),
                                        "hint": friendly_error(e)})
-                checked += 1
-                # Check the clock at a coarse interval, not per file: getsize
-                # on a slow cloud placeholder can itself block for seconds.
-                if budget is not None and checked % 128 == 0 and budget.expired():
-                    budget.note_timeout(path)
-                    break
-            if budget is not None and budget.expired():
-                budget.note_timeout(path)
-                break
     except OSError as e:
         if errors is not None:
             errors.append({"path": path, "code": error_code(e),
                            "hint": friendly_error(e)})
     prog.done()
     return tot
+
+
+def scan_programdata(errors):
+    """ProgramData .dmp/.tmp/.log junk, excluding QQPCMgr protected path."""
+    pd = r"C:\ProgramData"
+    junk_ext = (".dmp", ".tmp")
+    junk = {"bytes": 0, "count": 0, "sample": []}
+    prog = Progress("ProgramData")
+    if os.path.isdir(pd):
+        for root, _, files in os.walk(pd):
+            if "QQPCMgr" in root:  # never touch QQ PCMgr protected data
+                continue
+            for f in files:
+                low = f.lower()
+                if low.endswith(junk_ext) or low.endswith(".log"):
+                    fp = os.path.join(root, f)
+                    try:
+                        s = os.path.getsize(fp)
+                    except OSError as e:
+                        errors.append({"path": fp, "code": error_code(e),
+                                       "hint": friendly_error(e)})
+                        continue
+                    junk["bytes"] += s
+                    junk["count"] += 1
+                    prog.tick(s)
+                    if junk["count"] <= 50:
+                        junk["sample"].append(fp)
+    prog.done()
+    return junk, junk["bytes"]
+
+
+def build_targets():
+    """Stable ordered list of (key, kind, path) scan targets."""
+    targets = []
+    for root in SAFE_ROOTS:
+        targets.append(("bulk|" + root, "dir", root))
+    sysdrive = os.environ.get("SystemDrive", "C:").rstrip("\\")
+    users = sysdrive + "\\Users"
+    if os.path.isdir(users):
+        for u in sorted(os.listdir(users)):
+            base = os.path.join(users, u)
+            if not os.path.isdir(base):
+                continue
+            for sub in USER_SUBDIRS:
+                targets.append(("user|%s|%s" % (u, sub), "dir",
+                                os.path.join(base, sub)))
+            import glob as _glob
+            for pattern in WPS_CACHE_GLOBS:
+                for p in sorted(_glob.glob(os.path.join(base, pattern))):
+                    targets.append(("wps|%s|%s" % (u, p), "dir", p))
+    targets.append(("programdata", "pd", r"C:\ProgramData"))
+    return targets
 
 
 def summarize_errors(errors):
@@ -173,11 +241,11 @@ def write_html(out, html_path, lang="zh"):
                pj["bytes"] / 1048576.0, pct, pct))
     warns = []
     scan = out.get("scan", {})
-    if not scan.get("complete", True):
-        # Put this FIRST: a partial inventory must never be mistaken for a
-        # clean bill of health and used as the basis for a delete decision.
+    if scan.get("paused", False):
+        # The scan was PAUSED at a target boundary, not abandoned. Show this
+        # FIRST so a partial checkpoint is never mistaken for a finished sweep.
         warns.append('<div class="warn"><b>%s</b> %s</div>'
-                     % (L["partial_title"], L["partial_body"]))
+                     % (L["paused_title"], L["paused_body"]))
     if out["warnings"].get("unreadable_files"):
         hint_map = L.get("hint_map", {})
         h = "".join("<li>%s (x%d)</li>"
@@ -213,134 +281,106 @@ def write_html(out, html_path, lang="zh"):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Read-only scan of C-drive safe-to-clean junk (no limits, junction-aware)")
+        description="Read-only full scan of C-drive junk (no truncation, resumable)")
     ap.add_argument("--html", metavar="PATH",
                     help="also write a visual HTML report to this path")
     ap.add_argument("--lang", choices=["zh", "en"], default="zh",
                     help="report language: zh (default, SkillHub) or en (GitHub)")
     ap.add_argument("--max-seconds", type=int, default=0, metavar="N",
-                    help="stop after N seconds and mark the result PARTIAL "
-                         "(0 = no limit, the default)")
+                    help="pause at the next TARGET boundary after N seconds and "
+                         "save a checkpoint; re-run the same command to resume. "
+                         "Directories are NEVER truncated inside "
+                         "(0 = no pause, scan everything in one run)")
+    ap.add_argument("--state-file", metavar="PATH",
+                    help="checkpoint file (default: scan_state.json in cwd)")
+    ap.add_argument("--fresh", action="store_true",
+                    help="ignore any checkpoint and scan from the beginning")
     args = ap.parse_args()
 
-    budget = TimeBudget(args.max_seconds)
+    state_path = args.state_file or DEFAULT_STATE
+    state = (new_state() if args.fresh else load_state(state_path)) or new_state()
+    done = set(state["done_keys"])
+    errors = state.get("errors", [])
+    targets = build_targets()
+    total_targets = len(targets)
+
     started = time.monotonic()
-
-    out = {"categories": {}, "programdata_junk": {"bytes": 0, "count": 0, "sample": []}}
-    errors = []
-    total = 0
-
-    # 1) Bulk-safe roots
-    for root in SAFE_ROOTS:
-        if budget.expired():
-            budget.note_skipped(root)
+    paused = False
+    for key, kind, path in targets:
+        if key in done:
             continue
-        if os.path.isdir(root):
-            s = dir_size(root, errors, budget)
-            if s > 0:
-                out["categories"][root] = s
-                total += s
+        # Time budget is checked ONLY between targets. The current target is
+        # always finished in full, so a big directory is never cut off; a
+        # paused run simply resumes at the next target instead of losing work.
+        if args.max_seconds > 0 and (time.monotonic() - started) >= args.max_seconds:
+            paused = True
+            break
+        if kind == "dir":
+            if os.path.isdir(path):
+                sz = dir_size(path, errors)
+                if sz > 0:
+                    state["categories"][path] = sz
+                    state["total_bytes"] += sz
+        elif kind == "pd":
+            junk, delta = scan_programdata(errors)
+            state["programdata_junk"] = junk
+            state["total_bytes"] += delta
+        done.add(key)
+        state["done_keys"] = sorted(done)
+        state["errors"] = errors
+        save_state(state_path, state)
 
-    # 2) Per-user temp / edge cache / pip cache
-    sysdrive = os.environ.get("SystemDrive", "C:").rstrip("\\")
-    users = sysdrive + "\\Users"
-    if os.path.isdir(users):
-        for u in os.listdir(users):
-            base = os.path.join(users, u)
-            if budget.expired():
-                # One plain-language entry beats a raw list of system account
-                # names (All Users, Default, desktop.ini, ...) that a novice
-                # cannot interpret.
-                budget.note_skipped(users + " (remaining user profiles)")
-                break
-            if not os.path.isdir(base):
-                continue
-            for sub in USER_SUBDIRS:
-                p = os.path.join(base, sub)
-                if budget.expired():
-                    budget.note_skipped(p)
-                    continue
-                if os.path.isdir(p):
-                    s = dir_size(p, errors, budget)
-                    if s > 0:
-                        out["categories"][p] = s
-                        total += s
-            # WPS Cloud Drive client local file cache
-            for pattern in WPS_CACHE_GLOBS:
-                import glob as _glob
-                for p in _glob.glob(os.path.join(base, pattern)):
-                    if budget.expired():
-                        budget.note_skipped(p)
-                        continue
-                    if os.path.isdir(p):
-                        s = dir_size(p, errors, budget)
-                        if s > 0:
-                            out["categories"][p] = s
-                            total += s
+    if paused:
+        # Persist even when no target finished yet (e.g. a 1s cap hit on the
+        # first boundary), so the checkpoint path in JSON/stderr is real.
+        save_state(state_path, state)
 
-    # 3) ProgramData junk: .dmp/.tmp/.log excluding QQPCMgr protected path
-    pd = r"C:\ProgramData"
-    junk_ext = (".dmp", ".tmp")
-    cap = 0
-    prog = Progress("ProgramData")
-    if os.path.isdir(pd):
-        for root, _, files in os.walk(pd):
-            if budget.expired():
-                budget.note_skipped(pd)
-                break
-            if "QQPCMgr" in root:  # never touch QQ PCMgr protected data
-                continue
-            for f in files:
-                if budget.expired():
-                    budget.note_skipped(pd)
-                    break
-                low = f.lower()
-                if low.endswith(junk_ext) or (low.endswith(".log")):
-                    fp = os.path.join(root, f)
-                    try:
-                        s = os.path.getsize(fp)
-                    except OSError as e:
-                        errors.append({"path": fp, "code": error_code(e),
-                                       "hint": friendly_error(e)})
-                        continue
-                    prog.tick(s)
-                    if s <= 0:
-                        continue
-                    out["programdata_junk"]["bytes"] += s
-                    out["programdata_junk"]["count"] += 1
-                    total += s
-                    if cap < 50:
-                        out["programdata_junk"]["sample"].append(fp)
-                        cap += 1
-    prog.done()
-
+    complete = (not paused) and all(t[0] in done for t in targets)
     elapsed = round(time.monotonic() - started, 2)
-    complete = (not budget.expired()
-                and not budget.timed_out_paths
-                and not budget.skipped_paths)
-    out["scan"] = {
-        "complete": complete,
-        "max_seconds": budget.limit,
-        "elapsed_seconds": elapsed,
-        "timed_out_paths": budget.timed_out_paths,
-        "skipped_paths": budget.skipped_paths,
+
+    if complete:
+        try:
+            if os.path.isfile(state_path):
+                os.remove(state_path)
+        except OSError:
+            pass
+
+    out = {
+        "categories": state["categories"],
+        "programdata_junk": state["programdata_junk"],
+        "warnings": summarize_errors(errors),
+        "total_bytes": state["total_bytes"],
+        "total_gb": round(state["total_bytes"] / 1024 / 1024 / 1024, 2),
+        "scan": {
+            "complete": complete,
+            "paused": paused,
+            "max_seconds": args.max_seconds,
+            "elapsed_seconds": elapsed,
+            "targets_total": total_targets,
+            "targets_done": len(done),
+            "checkpoint": state_path if paused else "",
+            "resume_hint": ("re-run the same command (do NOT add --fresh) to "
+                            "continue from the checkpoint") if paused else "",
+        },
+        "note": ("Full traversal by default; a big directory is never "
+                 "truncated. If paused by --max-seconds, re-run without "
+                 "--fresh to resume until the scan completes. For WinSxS run "
+                 "Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore; "
+                 "for VSS run vssadmin list shadowstorage. "
+                 "QQPCMgr *.db is kernel-protected and excluded."),
     }
-    out["warnings"] = summarize_errors(errors)
-    out["total_bytes"] = total
-    out["total_gb"] = round(total / 1024 / 1024 / 1024, 2)
-    out["note"] = ("Above is filesystem junk only. For WinSxS run "
-                   "Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore; "
-                   "for VSS run vssadmin list shadowstorage. "
-                   "QQPCMgr *.db is kernel-protected and excluded.")
     print(json.dumps(out, ensure_ascii=False))
 
-    if not complete:
+    if paused:
         try:
             sys.stderr.write(
-                "[WARN] Scan stopped after %ss (limit %ss): result is PARTIAL. "
-                "Do NOT treat it as a complete inventory. Re-run with a larger "
-                "--max-seconds, or scan the slow roots separately.\n"
-                % (elapsed, budget.limit))
+                "[PAUSED] Reached the %ss budget at a target boundary. "
+                "%d/%d targets are done. A checkpoint was saved; re-run the "
+                "same command WITHOUT --fresh to resume. This is not a full "
+                "inventory yet - no directory was truncated, the rest is "
+                "simply left for the next run.\n"
+                % (args.max_seconds, len(done), total_targets))
+            sys.stderr.flush()
         except Exception:
             pass
 

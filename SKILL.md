@@ -2,9 +2,9 @@
 name: c-drive-cleanup-master
 slug: c-drive-cleanup-master
 displayName: C-Drive Cleanup Master
-version: "1.11.0"
+version: "1.12.0"
 summary: |
-  Safely free up Windows C: drive space — full measure/scan/clean pipeline with built-in red lines and a pitfall list. Includes a WeChat cleanup submodule, real-time mirror avoidance for domestic PC managers, junction inflation detection, and a two-tier safety-gate deletion policy (system junk may go through reboot-delete / deep-governance items must go to Recycle Bin), live scan progress heartbeat, HTML visual reports, automatic WeChat directory detection, human-readable error-code translation, and a scan time cap (--max-seconds marks a PARTIAL result instead of silently showing an incomplete inventory).
+  Safely free up Windows C: drive space — full measure/scan/clean pipeline with built-in red lines and a pitfall list. Includes a WeChat cleanup submodule, real-time mirror avoidance for domestic PC managers, junction inflation detection, and a two-tier safety-gate deletion policy (system junk may go through reboot-delete / deep-governance items must go to Recycle Bin), live scan progress heartbeat, HTML visual reports, automatic WeChat directory detection, human-readable error-code translation, and a scan time budget with resumable checkpoints (--max-seconds pauses only BETWEEN targets and saves a checkpoint; re-run to continue; big directories are never truncated).
 license: MIT
 tags:
   - windows
@@ -32,8 +32,8 @@ You don't need to read the whole doc first. Follow these 5 steps; one command pe
 
 1. **Baseline measurement**: `python -S scripts/measure_free.py C:` — note the free GB.
    **What you will see**: a JSON with `free_gb` and 3 readings; only `stable=true` counts as a baseline.
-2. **Scan**: `python -S scripts/scan_safe_targets.py --html scan_report.html` — outputs JSON (stdout) + a browser-openable visual report; the `warnings` field lists "unreadable files" with human-readable reasons (locked files are normal; the report stays valid). For a huge tree add `--max-seconds 120`: scanning stops at the cap and the report is explicitly marked PARTIAL — **never treat it as a complete inventory**.
-   **What you will see**: `total_gb` (reclaimable junk) plus per-category detail in JSON; `scan.complete=true` means the scan finished. Progress lines on stderr are a heartbeat, not a freeze.
+2. **Scan**: `python -S scripts/scan_safe_targets.py --html scan_report.html` — outputs JSON (stdout) + a browser-openable visual report; the `warnings` field lists "unreadable files" with human-readable reasons (locked files are normal; the report stays valid). For a huge tree add `--max-seconds 120`: at the cap, scanning PAUSES only between targets and saves a checkpoint — **re-run the same command (without --fresh) to resume; big directories are always scanned in full, never truncated**.
+   **What you will see**: `total_gb` (reclaimable junk) plus per-category detail in JSON; `scan.complete=true` means the scan finished; `scan.paused=true` means it paused at a checkpoint (re-run to resume). Progress lines on stderr are a heartbeat, not a freeze.
 3. **Show the user**: present the scan table + total to the user and **wait for explicit confirmation**.
    **What you will see**: one unambiguous "go ahead" from the user — without it, stop at step 3.
 4. **Delete**: `python -S scripts/delete_safe.py --targets targets.json` dry-run first → user confirms → add `--confirm` to really delete. All deletion scripts are preview-only by default; without `--confirm` they never touch anything.
@@ -293,7 +293,9 @@ All scripts are pure ASCII; deletion scripts default to dry-run and require `--c
 | `--confirm` | switch from dry-run to real execution; **without it nothing is touched** | delete_safe / clean_system_junk / restart_delete / tmp_env_root_cause / wechat_dedup_recycle |
 | `--lang zh\|en` | report language (Chinese by default) | scan_safe_targets / wechat_dedup_plan |
 | `--html PATH` | also write a visual HTML report | scan_safe_targets |
-| `--max-seconds N` | scan time cap in seconds (0 = no limit); expiry marks `scan.complete=false` | scan_safe_targets |
+| `--max-seconds N` | per-run time budget in seconds (0 = no limit); pauses only at a target boundary and saves a checkpoint | scan_safe_targets |
+| `--resume` (default) | on re-run, resume from the checkpoint and skip finished targets | scan_safe_targets |
+| `--fresh` | ignore the checkpoint and scan from scratch | scan_safe_targets |
 | `--allow-restart-delete` | extra authorization: queue system junk for reboot-delete | clean_system_junk |
 | `--root PATH` | WeChat file root (optional, auto-detected) | wechat_analyze / wechat_dedup_plan |
 
@@ -313,12 +315,14 @@ python -S scripts/scan_safe_targets.py --html scan_report.html
 # When publishing to the GitHub / English channel, explicitly use --lang en for an English report:
 python -S scripts/scan_safe_targets.py --html scan_report.html --lang en
 
-# Huge tree: scan for at most 120 seconds, then stop and mark the result partial
+# Huge tree: scan for at most 120 seconds, then pause BETWEEN targets and save a checkpoint
 python -S scripts/scan_safe_targets.py --html scan_report.html --max-seconds 120
+# Re-run the same command (no --fresh) to resume until complete; --fresh restarts from scratch
+python -S scripts/scan_safe_targets.py --html scan_report.html
 ```
 Present the result **in full to the user** and wait for confirmation. Long-dir scans print a progress heartbeat to stderr (file count / size / elapsed) — **a progress line is not a freeze**; stdout stays clean JSON. The report language is controlled by `--lang` (`zh` default / `en`); the text resources live in `scripts/locale_zh.json` and `scripts/locale_en.json`; the script body stays pure ASCII and is not translated.
 
-**Reading the time cap**: JSON now carries a `scan` field — `complete=true` means the scan finished; `complete=false` means `--max-seconds` fired, and `timed_out_paths` / `skipped_paths` name what was not reached. The HTML report also shows a prominent warning. **This is a partial inventory — never conclude "the drive is clean" from it**: raise the cap and re-run, or scan slow roots (user Temp, Edge caches, ...) separately.
+**Reading the time budget / checkpoint**: JSON carries a `scan` field — `complete=true` means everything was scanned; `paused=true` means it paused between targets (the current directory was scanned in full), with `checkpoint` (state file), `targets_done`/`targets_total` (progress), `resume_hint` (next command), and a prominent "paused, not finished" warning in the HTML report. **A paused result is an intermediate state — never conclude "the drive is clean"**: just re-run the same command (without `--fresh`) to skip finished targets and continue until `complete=true`; add `--fresh` to start over. Big directories (WinSxS, tens of GB of WeChat data) are ALWAYS traversed in full, never truncated — if it is slow, simply finish it over a few runs.
 
 ### Delete (with allowlist guard + locked-file reboot queue)
 ```bash
@@ -369,7 +373,8 @@ All scripts, since v1.7.0, output a pure-English `hint` field for lock/permissio
 | SHFileOperationW returns 32/2/124 | **unreliable error code**: the file most likely actually went to Recycle Bin | re-check with `os.path.exists` before judging; don't rush to retry |
 | Dism 0x80070005 | not a permission issue! there's uninstall leftover in `PendingFileRenameOperations` | a normal reboot fixes it; re-run DISM after reboot |
 | progress line appears on stderr mid-scan | normal heartbeat (large-dir scan is slow), not a freeze | let it finish; for speed see §4 #12 junction exclusion |
-| scan output has `scan.complete=false` | `--max-seconds` fired; only part of the tree was scanned | do NOT say "already clean"; raise the cap or scan roots separately |
+| scan output has `scan.paused=true` | paused at a target boundary, checkpoint saved, not fully scanned yet | re-run the same command (without `--fresh`) to resume; add `--fresh` to restart |
+| progress stalls / results duplicated after re-run | corrupt checkpoint or an old script version | add `--fresh` for one full clean re-scan |
 
 ### WeChat submodule scripts parameter-free (since v1.7.0)
 ```bash
@@ -536,11 +541,13 @@ No. Large dirs (WinSxS, WeChat tens of GB) naturally take a while; stderr has a 
 `Documents` / `Desktop` / `Downloads` / `Pictures` and other personal dirs (unless the user specifies item by item), WeChat `Msg/*.db` (encrypted chat DB), `%ProgramData%\Adobe\OOBE` (license/login data), `SoftwareDistribution\DataStore`, and any directory the user marked "do not touch / keep". See §0 for details.
 
 **Q11: Can I put a time limit on a slow scan?**
-Yes: `--max-seconds 120` stops after 120 seconds, marks `scan.complete=false` in JSON, and shows a warning at the top of the HTML report. **That is a partial result — do not conclude the drive is clean.** Raise the cap, or scan large roots (Edge caches, user Temp, ...) separately.
+Yes: `--max-seconds 120` sets a per-run budget. At the cap it does NOT truncate or abandon any directory — it pauses BETWEEN targets, finishes the current big directory in full, and saves a checkpoint. JSON shows `scan.paused=true` / `complete=false` with a "paused, not finished" warning. **Just re-run the same command (without `--fresh`) to resume from the checkpoint** until `complete=true`; add `--fresh` to scan from scratch. So no big directory is ever missed, and no single run runs too long.
 
 ---
 
 ## 9. Versions and changes
+- **v1.12.0** (2026-12-11): **Corrects a directional error in v1.11.0 — replaces "stop at the cap" with "pause at a target boundary + resumable checkpoint".** v1.11.0 added `--max-seconds` to satisfy a review's "timeout protection" finding by stopping at the cap, skipping remaining roots and marking the result PARTIAL — that deliberately abandons the very large directories most likely to hide junk, directly conflicting with this skill's §0/§4 rule "never cap directory traversal; a big directory is slow rather than truncated". This is a regression. This release redefines timeout protection as **letting the user pause safely and resume, not abandon the scan**: (1) `scan_safe_targets.py` drops `TimeBudget` and all file-level break/skip; `dir_size` is back to full unbounded traversal; the time budget is checked only BETWEEN targets, so a pause happens at a boundary with the current directory fully scanned. (2) Adds a checkpoint file (`scan_state.json` / `--state-file`) written atomically after each target; the `scan` field is now `complete/paused/max_seconds/elapsed_seconds/targets_done/targets_total/checkpoint/resume_hint`; re-running the same command resumes by skipping finished targets, while `--fresh` restarts from scratch; the checkpoint is auto-removed on completion. (3) Bilingual warnings change from "partial result, don't trust it" to "paused, not finished — re-run to resume", keys `partial_*` -> `paused_*`. (4) Keeps what the review asked for: a settable budget, progress heartbeat and a recoverable interruption — without truncation. (5) Fills the online version-history gap: this release's changelog covers every version after v1.9.2. (6) Bump 1.11.0 -> 1.12.0. Chinese/English docs and all three copies synced; isolated tests 18/18 pass (full scan / pause+checkpoint / resume / --fresh).
+
 - **v1.11.0** (2026-12-11): Rework against the 1.9.2 review (composite 4.6/5). Each finding was first checked against the CURRENT build — human-readable hints, FAQ and parameter-free WeChat scripts had already landed in v1.7.0, so only real gaps were fixed: (1) `scan_safe_targets.py` gained `--max-seconds N` (default 0 = no limit): stops at the cap, adds a `scan` field to JSON (complete/max_seconds/elapsed_seconds/timed_out_paths/skipped_paths), a bilingual warning at the top of the HTML report, and a plain-language stderr note — a partial inventory can no longer be mistaken for a finished scan. Wording lives in locale JSON; the script stays pure ASCII. (2) Quick Start: every one of the 5 steps now says what you will see and how to judge success, plus a "where to find advanced features" index. (3) Added §0.5 capability-boundaries one-page table. (4) Added §5 "common argument conventions" table. (5) Added a `scan.complete=false` row to §5.5 and FAQ Q11. (6) Version bumped 1.10.0 -> 1.11.0 (MINOR: new opt-in cap, backward compatible). Local rework only; not published.
 
 - **v1.10.0** (2026-12-06): (1) Added **Stage 7 root-cause fix** - Vitest / Playwright / Chromium write to `os.tmpdir()`, so user-level TEMP/TMP pointing at C: refills the drive after every cleanup. New `scripts/tmp_env_root_cause.py` diagnoses three states (PERSISTED_ON_C_NEEDS_FIX / FIXED_BUT_CURRENT_PROCESS_STALE / HEALTHY), dry-run by default, `--confirm` changes USER scope only (HKCU\Environment), never machine scope, refuses a C: target, and clearly states that only new processes pick up the change. (2) Pitfall 16: exclusion sets must be hard-filtered in code (a real incident moved a marked "do not touch" directory to the Recycle Bin). (3) Pitfall 17: read registry with stdlib winreg, never hand-written ctypes; a silent fallback to stale os.environ produced a fake diagnosis. (4) SOP gained the Stage 7 step. (5) Version bumped 1.9.2 -> 1.10.0 (MINOR: new stage + script, backward compatible).

@@ -13,8 +13,8 @@
   "pd_more": " (+%d more .dmp/.tmp/.log files)",
   "warn_title": "__N__ file(s) could not be read and were skipped",
   "warn_body": "This is normal for locked system files. The scan result is still valid — nothing is wrong.",
-  "partial_title": "Scan stopped at the time limit — result is PARTIAL",
-  "partial_body": "This is NOT a complete inventory. Do not use it to conclude the drive is clean. Re-run with a larger --max-seconds, or scan the large roots separately.",
+  "paused_title": "Scan paused at a target boundary - not finished yet",
+  "paused_body": "To bound a single run, scanning paused BETWEEN targets and saved a checkpoint; every directory scanned was traversed in full, never truncated. The numbers cover only what was scanned so far - do not conclude the drive is clean. Re-run the same command (without --fresh) to resume until the scan completes.",
 
   "hint_map": {
     "2": "File no longer exists (already cleaned).",

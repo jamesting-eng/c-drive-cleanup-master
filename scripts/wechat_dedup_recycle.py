@@ -28,6 +28,7 @@ Recycle Bin semantics:
 """
 import os, sys, json, argparse, ctypes
 from ctypes import wintypes
+from _cli_utils import bulk_threshold
 
 
 FO_DELETE = 0x0003
@@ -67,9 +68,12 @@ def main():
     p.add_argument("--batch", type=int, default=10, help="files per SHFileOperation batch")
     p.add_argument("--allow-bulk-once", action="store_true",
                    help="authorize ONE run above the bulk threshold; changes no global setting")
+    p.add_argument("--bulk-threshold", type=int, default=None,
+                   help="bulk warning/pause threshold (default: env CDRIVE_BULK_THRESHOLD or 500)")
     p.add_argument("--confirm", action="store_true",
                    help="actually send files to Recycle Bin (default: dry-run)")
     args = p.parse_args()
+    th = bulk_threshold(args.bulk_threshold)
 
     with open(args.plan, encoding="utf-8") as f:
         plan = json.load(f)
@@ -79,13 +83,13 @@ def main():
         sys.exit("plan has no to_delete entries")
 
     BATCH = max(1, args.batch)
-    if len(todos) >= 500 and not args.allow_bulk_once:
-        print("BULK DELETE APPROVAL: %d files >= 500. Raise the limit in "
+    if len(todos) >= th and not args.allow_bulk_once:
+        print("BULK DELETE APPROVAL: %d files >= %d. Raise the limit in "
               "Settings > Security Center, split the batch, or authorize "
-              "ONE run with --allow-bulk-once. No silent bypass." % len(todos))
+              "ONE run with --allow-bulk-once. No silent bypass." % (len(todos), th))
         if args.confirm:
             sys.exit("STOP: bulk threshold reached without --allow-bulk-once; nothing deleted.")
-    elif len(todos) >= 500 and args.allow_bulk_once:
+    elif len(todos) >= th and args.allow_bulk_once:
         print("[AUTHORIZED ONCE] bulk threshold overridden for THIS run only; "
               "no global setting changed.")
     print("Plan summary:")

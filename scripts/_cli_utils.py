@@ -116,3 +116,29 @@ def load_locale(lang, base="locale"):
     except Exception:
         with open(fallback, encoding="utf-8") as f:
             return json.load(f)
+
+# ---- Bulk-delete approval threshold (per-machine, configurable) ----
+DEFAULT_BULK_THRESHOLD = 500
+BULK_THRESHOLD_ENV = "CDRIVE_BULK_THRESHOLD"
+
+
+def bulk_threshold(override=None):
+    """Resolve the bulk-delete warning/pause threshold for THIS run.
+
+    Precedence: explicit CLI value > env CDRIVE_BULK_THRESHOLD > default 500.
+    500 is a common default ONLY: the host Security Center limit may be 50 on
+    one machine and 5000 on another. Set it to match THIS machine via the CLI
+    flag or the env var. It is a warning/pause point, NEVER a forced batch
+    split size; --allow-bulk-once still authorizes ONE run of any size.
+    """
+    for cand in (override, os.environ.get(BULK_THRESHOLD_ENV)):
+        if cand is None or cand == "":
+            continue
+        try:
+            n = int(cand)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return n
+    return DEFAULT_BULK_THRESHOLD
+

@@ -18,7 +18,7 @@ import sys
 import json
 import argparse
 
-from _cli_utils import friendly_error
+from _cli_utils import friendly_error, bulk_threshold
 from delete_to_recyclebin import move_to_recycle_bin
 
 # ---- Allowlist (safe to delete). Everything else is rejected. ----
@@ -33,7 +33,6 @@ SAFE_DIR_PREFIXES = [
     r"c:\windows\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache",
 ]
 JUNK_EXT = (".dmp", ".tmp", ".log")
-BULK_THRESHOLD = 500
 
 
 def norm(p):
@@ -122,7 +121,10 @@ def main():
                     help="explicitly allow deferred reboot deletion for locked items (IRREVERSIBLE)")
     ap.add_argument("--allow-bulk-once", action="store_true",
                     help="authorize ONE run above the bulk threshold; changes no global setting")
+    ap.add_argument("--bulk-threshold", type=int, default=None,
+                    help="bulk warning/pause threshold (default: env CDRIVE_BULK_THRESHOLD or 500)")
     args = ap.parse_args()
+    th = bulk_threshold(args.bulk_threshold)
 
     with open(args.targets, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -130,18 +132,18 @@ def main():
 
     bulk_notice = ""
     bulk_blocked = False
-    if len(paths) >= BULK_THRESHOLD:
+    if len(paths) >= th:
         if args.allow_bulk_once:
             bulk_notice = (
                 "AUTHORIZED ONCE: %d targets >= %d. Bulk threshold overridden "
-                "for THIS run only; no global setting changed." % (len(paths), BULK_THRESHOLD))
+                "for THIS run only; no global setting changed." % (len(paths), th))
         else:
             bulk_blocked = True
             bulk_notice = (
                 "BULK DELETE APPROVAL: %d targets >= %d. Raise the 'bulk delete "
                 "approval' limit in Settings > Security Center, split the batch, "
                 "or authorize ONE run with --allow-bulk-once. No silent bypass."
-                % (len(paths), BULK_THRESHOLD))
+                % (len(paths), th))
         print(bulk_notice)
 
     if bulk_blocked and args.confirm:

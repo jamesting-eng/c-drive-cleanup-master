@@ -24,5 +24,7 @@
     "206": "文件名过长。"
   },
   "foot": "本报告仅统计<b>文件系统垃圾</b>。WinSxS 请运行 <code>Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore</code>；卷影副本请运行 <code>vssadmin list shadowstorage</code>。杀毒软件保护的路径（如 QQPCMgr 的 *.db）已自动排除。<br>删除是独立的一步：<code>delete_safe.py --targets targets.json</code>（默认模拟运行，确认后加 <code>--confirm</code>）。",
-  "safety_notice": "安全纪律：本报告为只读扫描；真实删除一律进回收站。卷影与重启删除不可恢复、需逐项显式授权。若批量删除触发审批阈值，请到「设置 → 安全中心 → 批量删除审批」放宽或分批，不要用 -S 绕过。"
+  "safety_notice": "安全纪律：本报告为只读扫描；真实删除一律进回收站。卷影与重启删除不可恢复、需逐项显式授权。若批量删除触发审批阈值，请到「设置 → 安全中心 → 批量删除审批」放宽或分批，不要用 -S 绕过。",
+  "rootcause_title": "根因警示（Stage 7）：测试工具的临时目录指向 C 盘",
+  "rootcause_body_fix": "用户级 TEMP/TMP 指向 C 盘，Vitest/Playwright/Chromium 等测试每跑一轮就把 C 盘重新填满。清完必须跑 tmp_env_root_cause.py 把 TEMP/TMP 改到非 C 盘（仅用户级，新进程生效），否则等于白清。"
 }

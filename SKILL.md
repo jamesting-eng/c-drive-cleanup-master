@@ -2,7 +2,7 @@
 name: c-drive-cleanup-master
 slug: c-drive-cleanup-master
 displayName: C-Drive Cleanup Master
-version: "1.13.0"
+version: "2.0.0"
 summary: |
   Safely free up Windows C: drive space — full measure/scan/clean pipeline with built-in red lines and a pitfall list. Includes a WeChat cleanup submodule, real-time mirror avoidance for domestic PC managers, junction inflation detection, and a two-tier safety-gate deletion policy (system junk may go through reboot-delete / deep-governance items must go to Recycle Bin), live scan progress heartbeat, HTML visual reports, automatic WeChat directory detection, human-readable error-code translation, and a scan time budget with resumable checkpoints (--max-seconds pauses only BETWEEN targets and saves a checkpoint; re-run to continue; big directories are never truncated).
 license: MIT
@@ -13,9 +13,8 @@ tags:
   - system-maintenance
   - windows-optimization
 description: |
-  An expert workflow skill for safely freeing Windows C: drive space. Use it when the user says "clean C drive" / "C drive is full" / "C drive is red" / "disk cleanup" / "WinSxS too big" / "Windows Temp takes too much space" / "free up my C drive" / "C-Drive Cleanup Master" / "system drive is full" / "C is almost out of space" / "help me free some C drive space".
-  The skill ships with: hard red lines (never delete personal/project data by mistake), a measurement discipline (fsutil, 3 stable reads; never cap directory traversal manually), an estimation discipline (must run authoritative breakdowns before deleting; no guesstimating reclaim size), a six-stage cleanup pipeline (temp/cache/logs / WinSxS via DISM / shadow copies / recycle-bin-ize system caches / disable search index / WeChat submodule), and every pitfall encountered during a real 4.7GB→27GB cleanup (capped traversal miscount, ResetBase near-zero payoff, delete three-step in cloud-sync environments, protected services via SCM API not registry, domestic AV kernel self-protection locking files, sandbox blocks sc/reg but allows Dism/vssadmin, transient space fluctuation is normal, junction target double-counting in scans, system-locked files that can't go to Recycle Bin must not be force-deleted).
-  All deletion scripts are pure ASCII, default to dry-run, and require explicit --confirm to actually act.
+  An expert workflow skill for safely freeing Windows C: drive space. Use it when the user says "clean C drive" / "C drive is full" / "C drive is red" / "disk cleanup" / "WinSxS too big" / "free up my C drive" / "C-Drive Cleanup Master" / "system drive is full".
+  It ships with hard red lines (never delete personal data by mistake), a measurement discipline (fsutil 3 stable reads, no manual cap on traversal), a seven-stage cleanup pipeline and refill root-cause diagnosis. Dry-run by default; explicit --confirm required to act.
 agent_created: true
 homepage: https://github.com/jamesting-eng/c-drive-cleanup-master
 ---
@@ -69,7 +68,7 @@ For deeper advanced stages (WinSxS / shadow copies / search index / WeChat dedup
    - **Relatively-safe junk that PC-manager-class tools detect** (Windows event logs, Prefetch, CBS/DISM/Windows Logs, etc. — system-level, OS-rebuildable caches/logs): may go through `PendingFileRenameOperations` reboot-delete, but **must** meet: ① the user explicitly says "use reboot-delete for this class" or passes `--allow-restart-delete`; ② current process is admin; ③ the dry-run report marks it clearly.
    - **The skill's deep-governance items** (WPS/Adobe/Jianying caches, WeChat files, user Temp, browser caches, Recent/Notifications, etc. — anything close to user data or app state): **must go to Recycle Bin first for the user to empty manually; permanent direct deletion is strictly forbidden**.
 3. **No direct permanent deletion**: forbid `rm -rf` / `del /S /Q` / wildcard mass-delete of system dirs; forbid any Recycle-Bin-bypassing direct deletion unless the user confirms each file. Every confirmed delete goes through the native Windows Recycle-Bin API `SHFileOperationW(FOF_ALLOWUNDO)` (see `delete_to_recyclebin.py`); **never use `python -S` to switch off the host deletion hook**, and never temporarily disable deletion protection. Locked files are reported, never silently hard-deleted; reboot-queue deletion requires explicit `--allow-reboot-queue` and an IRREVERSIBLE warning.
-   - **Bulk threshold 500**: by default a single run stops at 500 targets and offers three exits — split the batch / raise 'bulk delete approval' in Settings > Security Center / authorize one run with `--allow-bulk-once`. **A single authorization has no lower size gate: 3000 or 5000 items all complete in one run, never split at 500.** It affects only this run, changes NO global setting, and is announced in the output. Never auto-bypass at the threshold.
+   - **Bulk threshold (per-machine, default 500)**: 500 is only a common default, **NOT every host's real limit** — set `--bulk-threshold N` or env `CDRIVE_BULK_THRESHOLD` to match THIS machine's 'bulk delete approval' limit in Settings > Security Center (one host may allow 50, another 5000+). A run stops at the configured threshold with three exits — split / raise the setting / `--allow-bulk-once`. **A single authorization has no lower size gate: 3000 or 5000 all complete in one run, never split at the threshold.** It affects only this run, changes NO global setting, and is announced. Never auto-bypass.
 4. **Before deleting**: run `scripts/scan_safe_targets.py` → present the report **in full to the user** → get **explicit confirmation** → only then run `scripts/delete_safe.py --confirm`.
 5. **Locked files are not force-deleted**: on `WinError 5/32` (in use / locked by AV self-protection), skip and collect; if the user wants "reboot delete", queue via `PendingFileRenameOperations` for next reboot; otherwise leave it for the user to handle manually. Never loop-retry or `-f` force-kill.
 6. **Small-batch verification**: after each batch, re-measure C: free space; continue only after confirming the number rose and the system is stable.
@@ -256,6 +255,16 @@ python scripts/tmp_env_root_cause.py --target <scratch-dir> --confirm  # USER sc
 ```
 - **USER scope only** (HKCU\Environment); machine scope `C:\WINDOWS\TEMP` belongs to Windows and is **never touched**.
 - The script refuses a `--target` on C: (`target must NOT be on C:`).
+
+**Enforced closing gate (v2.0.0, prevents "scan-and-sign-off without diagnosis")**: Stage 7 used to be SOP prose and easy to skip; a mission ledger now makes it machine-checked. `scan_safe_targets.py` already embeds the diagnosis in the report's `root_cause` field. Close out with:
+
+```bash
+python scripts/cleanup_gate.py begin --dir <workdir> --baseline <startGB>
+python scripts/tmp_env_root_cause.py > <workdir>/stage7_root_cause.json   # persist evidence
+python scripts/cleanup_gate.py mark --dir <workdir> --ack-root-cause      # impact explained to user
+python scripts/cleanup_gate.py verify --dir <workdir>                     # exit 0 to close out
+```
+`verify` FAILS (exit 2) if the report is not complete, lacks `root_cause`, Stage 7 evidence is missing, or the root cause points to C: but was not acknowledged. **Not run means not done.** `selftest` proves the gate goes red and green.
 - Creates `TEMP` / `TMP` subdirectories on the destination drive.
 - **Tell the user the impact**: already-running processes keep the old environment; only **newly launched processes** pick up the change. Long-running CI/test processes must be restarted.
 - If the repo hardcodes a C: temp path (`grep -r "AppData.Local.Temp\|LOCALAPPDATA.*Temp"`), fix it separately; otherwise no code change is needed - tools following `os.tmpdir()` adapt automatically.
@@ -292,6 +301,7 @@ All scripts are pure ASCII; deletion scripts default to dry-run and require `--c
 | Argument | Meaning | Used by |
 |---|---|---|
 | `--confirm` | switch from dry-run to real execution; **without it nothing is touched** | delete_safe / clean_system_junk / restart_delete / tmp_env_root_cause / wechat_dedup_recycle |
+| `--bulk-threshold N` / `CDRIVE_BULK_THRESHOLD` | bulk warning/pause threshold (default 500, set to this host's Security Center limit) | delete_safe / delete_shadows / wechat_dedup_recycle |
 | `--lang zh\|en` | report language (Chinese by default) | scan_safe_targets / wechat_dedup_plan |
 | `--html PATH` | also write a visual HTML report | scan_safe_targets |
 | `--max-seconds N` | per-run time budget in seconds (0 = no limit); pauses only at a target boundary and saves a checkpoint | scan_safe_targets |
@@ -505,6 +515,8 @@ Experience ordering: delete "video" and "file" first (usually safe), then decide
 | `scripts/wechat_backup_inspect.py` | WeChat backup true-subset identification | - (read-only) |
 | `scripts/wechat_dedup_plan.py` | WeChat received/sent file md5 dedup plan + HTML report | - (read-only) |
 | `scripts/wechat_dedup_recycle.py` | WeChat dedup plan execution (Recycle Bin) | ✅ |
+| `scripts/tmp_env_root_cause.py` | diagnose TEMP/TMP on C: (mandatory after cleanup) | ✅ (write needs `--confirm`) |
+| `scripts/cleanup_gate.py` | closing mission ledger: begin/mark/verify, enforces Stage 7 root-cause diagnosis | - (read-only check) |
 | `scripts/_cli_utils.py` | shared lib: progress heartbeat + human-readable error translation (imported by scripts, not run standalone) | - |
 
 ---
@@ -547,6 +559,8 @@ Yes: `--max-seconds 120` sets a per-run budget. At the cap it does NOT truncate 
 ---
 
 ## 9. Versions and changes
+
+- **v2.0.0** (2026-12-11): **MAJOR — turn the "Stage 7 after every cleanup" SOP prose into a machine-enforced gate, and make the bulk threshold per-machine configurable.** (1) Added `scripts/cleanup_gate.py`: `begin` to open a mission, `mark --ack-root-cause` to record that the root cause was explained to the user, `verify` to close it. `verify` FAILS (exit 2) if the scan report is not complete, lacks the `root_cause` field, the Stage 7 evidence file is missing, or the root cause points to C: and was not acknowledged — the skill can no longer sign off on a scan without the root-cause diagnosis. (2) `scan_safe_targets.py` now inlines the read-only TEMP/TMP diagnosis into every scan as the JSON `root_cause` field and shows a loud HTML warning when it points to C:. (3) The bulk threshold is no longer hard-coded: `--bulk-threshold N` or env `CDRIVE_BULK_THRESHOLD` matches THIS machine's Security Center limit (may be 50 on one host, 5000 on another); default stays 500; delete_safe / delete_shadows / wechat_dedup_recycle all resolve it through `bulk_threshold()`; 500 is only a warning/pause point and a single authorization still has no size floor. (4) Compressed the frontmatter description. (5) Three copies synced; cleanup_gate self-test 6/6.
 
 - **v1.13.0** (2026-12-11): **Security hardening — remove every implicit bypass of the host safety policy, switch to platform-supported paths plus explicit authorization, WITHOUT losing cleanup capability.** ① Drop all `python -S` (which disables the sitecustomize delete hook); all deletes go through `delete_to_recyclebin.py`'s native `SHFileOperationW(FOF_ALLOWUNDO)` Recycle Bin. ② `delete_shadows.py` moves from the CIM `Win32_ShadowCopy` bypass to `vssadmin list shadows` (list IDs) + `vssadmin delete shadows /shadow=<ID>` per item; on a block it reports BLOCKED and stops. ③ `delete_safe.py` permanent deletes become Recycle-Bin deletes; locked files are reported, never silently hard-deleted or reboot-queued; reboot deletion needs explicit `--allow-reboot-queue` with an IRREVERSIBLE warning. ④ `clean_system_junk.py` excludes `Security.evtx` by default and lists each deferred-delete item with an irreversibility notice. ⑤ `scan_safe_targets.py` HTML report `html.escape`s path/sample/hint. ⑥ `wechat_dedup_plan.py` force-rehashes flagged groups so a signature-cache hit never decides an irreversible plan. ⑦ Bulk threshold defaults to 500: stop at the threshold with three exits (split / raise the setting / `--allow-bulk-once`); **a single authorization has no lower size gate — 3000/5000 all complete in one run, never split at 500, affecting only this run and changing NO global setting**.
 

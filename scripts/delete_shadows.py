@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 
-BULK_THRESHOLD = 500
+from _cli_utils import bulk_threshold
 IRREVERSIBLE_NOTICE = (
     "IRREVERSIBLE: a deleted shadow copy is a lost restore point. It does NOT "
     "go to the Recycle Bin. Delete only what you have reviewed and approved."
@@ -105,7 +105,10 @@ def main():
                     help="delete only this shadow ID (default: every listed shadow)")
     ap.add_argument("--allow-bulk-once", action="store_true",
                     help="ONE explicitly authorized run above the bulk threshold; changes no global setting")
+    ap.add_argument("--bulk-threshold", type=int, default=None,
+                    help="bulk warning/pause threshold (default: env CDRIVE_BULK_THRESHOLD or 500)")
     args = ap.parse_args()
+    th = bulk_threshold(args.bulk_threshold)
 
     shadows, err = list_shadows()
     if err:
@@ -120,19 +123,19 @@ def main():
         return 0
 
     bulk_override = False
-    if len(shadows) >= BULK_THRESHOLD:
+    if len(shadows) >= th:
         if args.allow_bulk_once:
             bulk_override = True
             print("[AUTHORIZED ONCE] bulk threshold overridden for THIS run only; "
                   "no global setting was changed.")
         else:
-            print("BULK THRESHOLD: " + (BULK_NOTICE % (len(shadows), BULK_THRESHOLD)))
+            print("BULK THRESHOLD: " + (BULK_NOTICE % (len(shadows), th)))
 
     if not args.confirm:
         print("Dry-run: pass --confirm to delete the listed shadows one by one.")
         return 0
 
-    if len(shadows) >= BULK_THRESHOLD and not bulk_override:
+    if len(shadows) >= th and not bulk_override:
         print("STOP: bulk threshold reached and --allow-bulk-once was not given. "
               "Nothing deleted. Split the batch, raise the setting, or authorize "
               "exactly one run with --allow-bulk-once.")

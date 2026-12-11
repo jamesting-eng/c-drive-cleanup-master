@@ -109,6 +109,55 @@ def dir_size(path, errors=None):
     return tot
 
 
+def diagnose_tmp_env():
+    """Read-only TEMP/TMP root-cause check, inlined so EVERY scan carries it.
+
+    Mirrors tmp_env_root_cause.py but performs no writes and adds no import
+    dependency. If user-level TEMP/TMP point to C:, test tools (Vitest /
+    Playwright / Chromium) write os.tmpdir() under C: and refill it after a
+    cleanup. This result is embedded in the scan JSON as root_cause.
+    """
+    def on_c(p):
+        return bool(p) and str(p).lower().startswith("c:")
+
+    ut = ux = eff = None
+    try:
+        import winreg
+        def persisted(n):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+                    return winreg.QueryValueEx(k, n)[0]
+            except Exception:
+                return os.environ.get(n)
+        ut = persisted("TEMP")
+        ux = persisted("TMP")
+    except Exception:
+        ut = os.environ.get("TEMP")
+        ux = os.environ.get("TMP")
+    try:
+        import tempfile
+        eff = tempfile.gettempdir()
+    except Exception:
+        pass
+    detected = on_c(ut) or on_c(ux)
+    if detected:
+        status = "PERSISTED_ON_C_NEEDS_FIX"
+    elif on_c(eff):
+        status = "FIXED_BUT_CURRENT_PROCESS_STALE"
+    else:
+        status = "HEALTHY"
+    return {
+        "user_TEMP": ut,
+        "user_TMP": ux,
+        "effective_tmpdir_current_process": eff,
+        "root_cause_detected": detected,
+        "status": status,
+        "note": ("If root_cause_detected is true, test tools write os.tmpdir() "
+                 "under C: and will refill C: after cleanup. Run "
+                 "tmp_env_root_cause.py to fix (USER scope only, new processes)."),
+    }
+
+
 def scan_programdata(errors):
     """ProgramData .dmp/.tmp/.log junk, excluding QQPCMgr protected path."""
     pd = r"C:\ProgramData"
@@ -242,6 +291,10 @@ def write_html(out, html_path, lang="zh"):
             % (len(cats) + 1, L["pd_label"], sample, more,
                pj["bytes"] / 1048576.0, pct, pct))
     warns = []
+    rc = out.get("root_cause", {})
+    if rc.get("root_cause_detected"):
+        warns.append('<div class="warn"><b>%s</b> %s</div>'
+                     % (L["rootcause_title"], L["rootcause_body_fix"]))
     scan = out.get("scan", {})
     if scan.get("paused", False):
         # The scan was PAUSED at a target boundary, not abandoned. Show this
@@ -364,6 +417,7 @@ def main():
             "resume_hint": ("re-run the same command (do NOT add --fresh) to "
                             "continue from the checkpoint") if paused else "",
         },
+        "root_cause": diagnose_tmp_env(),
         "note": ("Full traversal by default; a big directory is never "
                  "truncated. If paused by --max-seconds, re-run without "
                  "--fresh to resume until the scan completes. For WinSxS run "

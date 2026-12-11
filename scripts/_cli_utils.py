@@ -6,7 +6,7 @@ Provides:
   load_locale    - load a UI-string resource file (bilingual report support)
 
 Import as:  from _cli_utils import Progress, friendly_error, load_locale
-(script dir is auto-added to sys.path when run via `python -S scripts/xxx.py`)
+(script dir is auto-added to sys.path when run via `python scripts/xxx.py`)
 
 Pure ASCII. Progress goes to stderr so stdout stays clean JSON.
 UI text for reports lives in locale_*.json / wechat_locale_*.json so the

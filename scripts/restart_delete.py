@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Schedule file deletions for next reboot via PendingFileRenameOperations.
-Requires admin rights. Never deletes immediately; Windows performs the
-actual delete during the next Session Manager phase (before logon).
+"""Schedule file deletions for next reboot via PendingFileRenameOperations.
 
-This is the ONLY permitted bypass of the Recycle Bin, and only for
-computer-housekeeper-class system junk (Windows event logs, Prefetch,
-CBS/DISM logs, etc.) that the OS recreates automatically.
+Requires admin rights. Windows performs the actual delete during the next
+Session Manager phase (before logon). This is an EXPLICITLY AUTHORIZED deferred
+deletion, not a Recycle-Bin bypass: it is IRREVERSIBLE, needs admin rights, and
+prints an audit line with a timestamp for every scheduled path.
 """
 import argparse
 import ctypes
+import datetime
 import os
 import sys
 
@@ -19,9 +18,12 @@ try:
 except ImportError:
     winreg = None
 
-
 REG_PATH = r"SYSTEM\CurrentControlSet\Control\Session Manager"
 REG_VALUE = "PendingFileRenameOperations"
+IRREVERSIBLE_NOTICE = (
+    "IRREVERSIBLE: deferred deletions do NOT go to the Recycle Bin. Only "
+    "schedule system-managed junk that Windows recreates by itself."
+)
 
 
 def is_admin():
@@ -32,7 +34,6 @@ def is_admin():
 
 
 def list_pending():
-    """Return list of source paths currently scheduled for delete/rename."""
     if winreg is None:
         return []
     try:
@@ -40,12 +41,11 @@ def list_pending():
             data, _ = winreg.QueryValueEx(key, REG_VALUE)
             if not data:
                 return []
-            # data is a list of strings in source/destination pairs
             return [data[i] for i in range(0, len(data), 2)]
     except FileNotFoundError:
         return []
     except OSError as e:
-        print(f"[WARN] cannot read pending list: {e}", file=sys.stderr)
+        print("[WARN] cannot read pending list: %s" % e, file=sys.stderr)
         return []
 
 
@@ -69,13 +69,14 @@ def schedule_deletes(paths):
             for p in paths:
                 src = os.path.abspath(p)
                 if not os.path.exists(src):
-                    return False, f"not found: {src}"
-                # NT path prefix used by Session Manager
+                    return False, "not found: %s" % src
                 new_pairs.append("\\??\\" + src)
-                new_pairs.append("")  # empty destination == delete
-
+                new_pairs.append("")
             winreg.SetValueEx(key, REG_VALUE, 0, winreg.REG_MULTI_SZ,
                               existing + new_pairs)
+            stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            for p in paths:
+                print("[AUDIT] %s scheduled for deferred delete: %s" % (stamp, p))
             return True, None
     except OSError as e:
         return False, str(e)
@@ -83,7 +84,7 @@ def schedule_deletes(paths):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Schedule paths for deletion at next reboot")
+        description="Schedule paths for deletion at next reboot (IRREVERSIBLE)")
     parser.add_argument("paths", nargs="*", help="files or directories to schedule")
     parser.add_argument("--confirm", action="store_true",
                         help="actually schedule; default is dry-run")
@@ -94,9 +95,9 @@ def main():
     if args.list:
         pending = list_pending()
         if pending:
-            print(f"Pending operations ({len(pending)}):")
+            print("Pending operations (%d):" % len(pending))
             for p in pending:
-                print(f"  {p}")
+                print("  %s" % p)
         else:
             print("No pending operations.")
         return
@@ -105,6 +106,7 @@ def main():
         parser.print_help()
         return
 
+    print(IRREVERSIBLE_NOTICE)
     if not is_admin():
         print("[FAIL] admin rights required for PendingFileRenameOperations")
         sys.exit(1)
@@ -118,26 +120,25 @@ def main():
             except OSError:
                 pass
         elif os.path.isdir(p):
-            for dp, _, fns in os.walk(p):
+            for _dp, _dn, fns in os.walk(p):
                 for fn in fns:
                     try:
-                        sz += os.path.getsize(os.path.join(dp, fn))
+                        sz += os.path.getsize(os.path.join(_dp, fn))
                     except OSError:
                         pass
         total += sz
-        print(f"[PLAN] {p}: {sz/1024**2:.2f} MB -> restart-delete")
+        print("[PLAN] %s: %.2f MB -> deferred delete" % (p, sz / 1024 ** 2))
 
-    print(f"\nTotal planned: {total/1024**2:.2f} MB")
-
+    print("\nTotal planned: %.2f MB" % (total / 1024 ** 2))
     if not args.confirm:
         print("\nDRY-RUN: use --confirm to schedule for next reboot.")
         return
 
     ok, err = schedule_deletes(args.paths)
     if ok:
-        print(f"[SCHEDULED] {len(args.paths)} item(s) for deletion at next reboot.")
+        print("[SCHEDULED] %d item(s) for deletion at next reboot." % len(args.paths))
     else:
-        print(f"[FAIL] {err}")
+        print("[FAIL] %s" % err)
         sys.exit(1)
 
 

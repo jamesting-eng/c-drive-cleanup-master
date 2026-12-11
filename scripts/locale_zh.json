@@ -23,5 +23,6 @@
     "124": "操作超时（文件过大）。",
     "206": "文件名过长。"
   },
-  "foot": "本报告仅统计<b>文件系统垃圾</b>。WinSxS 请运行 <code>Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore</code>；卷影副本请运行 <code>vssadmin list shadowstorage</code>。杀毒软件保护的路径（如 QQPCMgr 的 *.db）已自动排除。<br>删除是独立的一步：<code>delete_safe.py --targets targets.json</code>（默认模拟运行，确认后加 <code>--confirm</code>）。"
+  "foot": "本报告仅统计<b>文件系统垃圾</b>。WinSxS 请运行 <code>Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore</code>；卷影副本请运行 <code>vssadmin list shadowstorage</code>。杀毒软件保护的路径（如 QQPCMgr 的 *.db）已自动排除。<br>删除是独立的一步：<code>delete_safe.py --targets targets.json</code>（默认模拟运行，确认后加 <code>--confirm</code>）。",
+  "safety_notice": "安全纪律：本报告为只读扫描；真实删除一律进回收站。卷影与重启删除不可恢复、需逐项显式授权。若批量删除触发审批阈值，请到「设置 → 安全中心 → 批量删除审批」放宽或分批，不要用 -S 绕过。"
 }

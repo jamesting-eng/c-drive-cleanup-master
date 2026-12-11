@@ -2,7 +2,7 @@
 """WeChat FileStorage/File deduplication planner (read-only).
 
 Usage:
-    python -S scripts/wechat_dedup_plan.py \
+    python scripts/wechat_dedup_plan.py \
         --root <path-to-WeChat-Files> \
         --cache <path-to-cache.json> \
         --out <path-to-output-dir>
@@ -268,6 +268,31 @@ def main():
     unique_hashes = [h for h, lst in groups.items() if len(lst) == 1]
     dup_groups = [(h, lst) for h, lst in groups.items() if len(lst) > 1]
 
+    # Flagged groups (same hash, different stems) drive deletions.
+    # A signature-cache hit must never decide an irreversible plan:
+    # force a fresh MD5 for every member of a flagged group.
+    forced_rehashed = 0
+    for h, lst in list(dup_groups):
+        if len({stem_of(p) for p in lst}) <= 1:
+            continue
+        for fp in lst:
+            try:
+                fresh = md5_file(fp)
+            except OSError:
+                continue
+            cache[fp] = (file_signature(fp), fresh)
+            if fresh != hash_of.get(fp):
+                hash_of[fp] = fresh
+                forced_rehashed += 1
+    if forced_rehashed:
+        groups = {}
+        for fp, hh in hash_of.items():
+            groups.setdefault(hh, []).append(fp)
+        unique_hashes = [hh for hh, ll in groups.items() if len(ll) == 1]
+        dup_groups = [(hh, ll) for hh, ll in groups.items() if len(ll) > 1]
+    with open(args.cache, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False)
+
     keep = []
     delete = []
     flagged_groups = 0
@@ -296,6 +321,7 @@ def main():
         "to_delete_count": len(delete),
         "to_delete_bytes": to_delete_bytes,
         "flagged_groups": flagged_groups,
+        "forced_rehashed": forced_rehashed,
         "to_keep": keep,
         "to_delete": delete,
     }

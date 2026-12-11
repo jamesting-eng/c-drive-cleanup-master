@@ -40,6 +40,12 @@ TARGETS = [
     ("Notifications", "whole", "recycle", [os.path.expanduser(r"~\AppData\Local\Microsoft\Windows\Notifications")]),
 ]
 
+DEFERRED_DELETE_NOTICE = (
+    "IRREVERSIBLE: deferred (restart) deletion bypasses the Recycle "
+    "Bin. Only system-managed junk that Windows recreates may be "
+    "scheduled, and only with explicit authorization.")
+EXCLUDED_LOG_NAMES = {"security.evtx"}
+
 PROTECTED_ROOTS = {
     os.path.expanduser(r"~\Documents"),
     os.path.expanduser(r"~\Desktop"),
@@ -102,6 +108,9 @@ def collect_plan():
                     continue
                 sz = 0
                 for e in entries:
+                    if e.lower() in EXCLUDED_LOG_NAMES:
+                        print("[EXCLUDE] %s: %s (security log - never auto-deleted)" % (name, e))
+                        continue
                     full = os.path.join(p, e)
                     esz = du(full)
                     if esz > 0:
@@ -133,6 +142,9 @@ def main():
 
     if restart_items:
         print(f"\n[SAFETY GATE] {len(restart_items)} item(s) are system-managed junk eligible for restart-delete.")
+        print("              " + DEFERRED_DELETE_NOTICE)
+        for _n, _it, _sz in restart_items:
+            print("              - %s (%s)" % (_n, _it))
         if not args.allow_restart_delete:
             print("              Pass --allow-restart-delete to schedule them for next reboot.")
         elif not is_admin():

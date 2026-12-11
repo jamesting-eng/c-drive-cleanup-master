@@ -2,7 +2,7 @@
 """WeChat BackupFiles inspector (read-only).
 
 Usage:
-    python -S scripts/wechat_backup_inspect.py --root <path-to-Account>/BackupFiles
+    python scripts/wechat_backup_inspect.py --root <path-to-Account>/BackupFiles
 
 WeChat on Windows keeps each account's backups under
 <root>/<account>/BackupFiles/android_<hex>.  Each backup contains:

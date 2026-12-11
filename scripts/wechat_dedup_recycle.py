@@ -3,20 +3,26 @@
 
 Usage:
     # dry-run: show what would be sent
-    python -S scripts/wechat_dedup_recycle.py --plan file_dedup_plan.json
+    python scripts/wechat_dedup_recycle.py --plan file_dedup_plan.json
 
     # actually send (recoverable via the Recycle Bin)
-    python -S scripts/wechat_dedup_recycle.py --plan file_dedup_plan.json --confirm
+    python scripts/wechat_dedup_recycle.py --plan file_dedup_plan.json --confirm
 
-The plan is produced by scripts/wechat_dedup_plan.py.  Files are processed
-in batches of 10 (configurable via --batch N).  After each batch the script
+The plan is produced by scripts/wechat_dedup_plan.py. Files are processed
+in batches of 10 (configurable via --batch N). After each batch the script
 re-checks os.path.exists on every path so a stuck/locked file is reported
 instead of silently skipped.
 
 Recycle Bin semantics:
   - FOF_ALLOWUNDO: files end up in the Recycle Bin (recoverable from the
     Windows desktop), they are NOT permanently deleted.
-  - Bypass sitecustomize hooks by running with `python -S`.
+  - We use the Windows-native SHFileOperationW API directly. We do NOT use
+    `python -S` to bypass host safety hooks, and we do NOT disable deletion
+    protection.
+  - If the batch reaches the host bulk-delete approval threshold, the script
+    stops and asks the user to raise that limit or split the batch. The user
+    may authorize exactly one run with --allow-bulk-once (no global setting is
+    changed). There is no silent bypass.
   - Never use `rm -rf` / `del /S /Q` / `os.unlink` here - we want
     recoverability, not irreversibility.
 """
@@ -59,6 +65,8 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--plan", required=True, help="file_dedup_plan.json produced by wechat_dedup_plan.py")
     p.add_argument("--batch", type=int, default=10, help="files per SHFileOperation batch")
+    p.add_argument("--allow-bulk-once", action="store_true",
+                   help="authorize ONE run above the bulk threshold; changes no global setting")
     p.add_argument("--confirm", action="store_true",
                    help="actually send files to Recycle Bin (default: dry-run)")
     args = p.parse_args()
@@ -71,6 +79,15 @@ def main():
         sys.exit("plan has no to_delete entries")
 
     BATCH = max(1, args.batch)
+    if len(todos) >= 500 and not args.allow_bulk_once:
+        print("BULK DELETE APPROVAL: %d files >= 500. Raise the limit in "
+              "Settings > Security Center, split the batch, or authorize "
+              "ONE run with --allow-bulk-once. No silent bypass." % len(todos))
+        if args.confirm:
+            sys.exit("STOP: bulk threshold reached without --allow-bulk-once; nothing deleted.")
+    elif len(todos) >= 500 and args.allow_bulk_once:
+        print("[AUTHORIZED ONCE] bulk threshold overridden for THIS run only; "
+              "no global setting changed.")
     print("Plan summary:")
     print("  files to delete : %d" % len(todos))
     print("  bytes reclaimable: %d (%.2f GB)" % (plan.get("to_delete_bytes", 0),
@@ -93,10 +110,10 @@ def main():
         paths = [b["delete_path"] for b in batch]
         _rc, _aborted = send_to_recycle(paths)
         for p in paths:
-                if not os.path.exists(p):
-                    ok += 1
-                else:
-                    failed.append(p)
+            if not os.path.exists(p):
+                ok += 1
+            else:
+                failed.append(p)
         print("  batch %02d -> removed %d / %d" % (i // BATCH + 1, ok, len(todos)))
 
     print("\n=== DONE ===")

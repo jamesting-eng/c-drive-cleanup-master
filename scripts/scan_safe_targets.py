@@ -1,4 +1,5 @@
 import os, sys, json, argparse, time
+import html
 
 from _cli_utils import Progress, friendly_error, error_code, load_locale
 
@@ -227,11 +228,12 @@ def write_html(out, html_path, lang="zh"):
         rows.append(
             "<tr><td>%d</td><td>%s</td><td class=num>%.2f MB</td>"
             "<td><div>%.1f%%</div><div class=bar><i style=\"width:%.1f%%\"></i></div></td></tr>"
-            % (i, path, sz / 1048576.0, pct, pct))
+            % (i, html.escape(str(path)), sz / 1048576.0, pct, pct))
     if out["programdata_junk"]["bytes"] > 0:
         pj = out["programdata_junk"]
         pct = pj["bytes"] * 100.0 / total
-        sample = pj["sample"][0] if pj["sample"] else ""
+        sample = html.escape(str(pj["sample"][0])) if pj["sample"] else ""
+        more = html.escape(more)
         more = "" if pj["count"] <= 1 else (L["pd_more"] % (pj["count"] - 1))
         rows.append(
             "<tr><td>%d</td><td>%s<br><span style=\"color:#8a93a3\">%s%s</span></td>"
@@ -249,10 +251,10 @@ def write_html(out, html_path, lang="zh"):
     if out["warnings"].get("unreadable_files"):
         hint_map = L.get("hint_map", {})
         h = "".join("<li>%s (x%d)</li>"
-                    % (hint_map.get(str(w["code"]), w["hint"]), w["count"])
+                    % (html.escape(str(hint_map.get(str(w["code"]), w["hint"]))), w["count"])
                     for w in out["warnings"].get("hints", []))
-        warn_title = L["warn_title"].replace(
-            "__N__", str(out["warnings"]["unreadable_files"]))
+        warn_title = html.escape(L["warn_title"].replace(
+            "__N__", str(out["warnings"]["unreadable_files"])))
         warns.append('<div class="warn"><b>%s</b> %s<ul>%s</ul></div>'
                      % (warn_title, L["warn_body"], h))
     warn = "".join(warns)

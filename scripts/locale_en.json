@@ -24,5 +24,6 @@
     "124": "Operation timed out (large file).",
     "206": "Filename too long."
   },
-  "foot": "This report lists <b>filesystem junk only</b>. For WinSxS run <code>Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore</code>; for Volume Shadow Copy run <code>vssadmin list shadowstorage</code>. Antivirus-protected paths (e.g. QQPCMgr *.db) are excluded automatically.<br>Deletion is a separate explicit step: <code>delete_safe.py --targets targets.json</code> (dry-run by default, add <code>--confirm</code> after user review)."
+  "foot": "This report lists <b>filesystem junk only</b>. For WinSxS run <code>Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore</code>; for Volume Shadow Copy run <code>vssadmin list shadowstorage</code>. Antivirus-protected paths (e.g. QQPCMgr *.db) are excluded automatically.<br>Deletion is a separate explicit step: <code>delete_safe.py --targets targets.json</code> (dry-run by default, add <code>--confirm</code> after user review).",
+  "safety_notice": "Safety: this report is read-only; real deletions go to the Recycle Bin. Shadow-copy and deferred deletions are IRREVERSIBLE and need per-item authorization. If a batch hits the approval threshold, raise it in Settings > Security Center or split the batch - never bypass it."
 }

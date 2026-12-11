@@ -23,9 +23,9 @@ SAFETY / DISCIPLINE
     the change. Callers must be told this explicitly.
 
 USAGE
-  python -S scripts/tmp_env_root_cause.py                      # diagnose only
-  python -S scripts/tmp_env_root_cause.py --target D:\\WorkBuddy\\_tmp
-  python -S scripts/tmp_env_root_cause.py --target D:\\WorkBuddy\\_tmp --confirm
+  python scripts/tmp_env_root_cause.py                      # diagnose only
+  python scripts/tmp_env_root_cause.py --target <scratch-dir>
+  python scripts/tmp_env_root_cause.py --target <scratch-dir> --confirm
 """
 import argparse
 import json
@@ -130,7 +130,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--target",
-        help="Destination root, e.g. D:\\WorkBuddy\\_tmp (subdirs TEMP/TMP created)",
+        help="Destination root, e.g. <scratch-dir> (subdirs TEMP/TMP created)",
     )
     ap.add_argument(
         "--confirm",

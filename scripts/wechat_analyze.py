@@ -2,8 +2,8 @@
 """WeChat directory analyzer (read-only).
 
 Usage:
-    python -S scripts/wechat_analyze.py                    # auto-detect root
-    python -S scripts/wechat_analyze.py --root <path>      # explicit root
+    python scripts/wechat_analyze.py                    # auto-detect root
+    python scripts/wechat_analyze.py --root <path>      # explicit root
 
 Prints a JSON classification of each account under the root: per-category
 bytes + file counts.  All paths are resolved from --root, never hard-coded.

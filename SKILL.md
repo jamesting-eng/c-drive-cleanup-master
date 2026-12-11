@@ -2,7 +2,7 @@
 name: c-drive-cleanup-master
 slug: c-drive-cleanup-master
 displayName: C-Drive Cleanup Master
-version: "1.12.0"
+version: "1.13.0"
 summary: |
   Safely free up Windows C: drive space — full measure/scan/clean pipeline with built-in red lines and a pitfall list. Includes a WeChat cleanup submodule, real-time mirror avoidance for domestic PC managers, junction inflation detection, and a two-tier safety-gate deletion policy (system junk may go through reboot-delete / deep-governance items must go to Recycle Bin), live scan progress heartbeat, HTML visual reports, automatic WeChat directory detection, human-readable error-code translation, and a scan time budget with resumable checkpoints (--max-seconds pauses only BETWEEN targets and saves a checkpoint; re-run to continue; big directories are never truncated).
 license: MIT
@@ -30,18 +30,18 @@ Safely bring a Windows C: drive back from "red" to a healthy level. Core princip
 
 You don't need to read the whole doc first. Follow these 5 steps; one command per step, with safety built in:
 
-1. **Baseline measurement**: `python -S scripts/measure_free.py C:` — note the free GB.
+1. **Baseline measurement**: `python scripts/measure_free.py C:` — note the free GB.
    **What you will see**: a JSON with `free_gb` and 3 readings; only `stable=true` counts as a baseline.
-2. **Scan**: `python -S scripts/scan_safe_targets.py --html scan_report.html` — outputs JSON (stdout) + a browser-openable visual report; the `warnings` field lists "unreadable files" with human-readable reasons (locked files are normal; the report stays valid). For a huge tree add `--max-seconds 120`: at the cap, scanning PAUSES only between targets and saves a checkpoint — **re-run the same command (without --fresh) to resume; big directories are always scanned in full, never truncated**.
+2. **Scan**: `python scripts/scan_safe_targets.py --html scan_report.html` — outputs JSON (stdout) + a browser-openable visual report; the `warnings` field lists "unreadable files" with human-readable reasons (locked files are normal; the report stays valid). For a huge tree add `--max-seconds 120`: at the cap, scanning PAUSES only between targets and saves a checkpoint — **re-run the same command (without --fresh) to resume; big directories are always scanned in full, never truncated**.
    **What you will see**: `total_gb` (reclaimable junk) plus per-category detail in JSON; `scan.complete=true` means the scan finished; `scan.paused=true` means it paused at a checkpoint (re-run to resume). Progress lines on stderr are a heartbeat, not a freeze.
 3. **Show the user**: present the scan table + total to the user and **wait for explicit confirmation**.
    **What you will see**: one unambiguous "go ahead" from the user — without it, stop at step 3.
-4. **Delete**: `python -S scripts/delete_safe.py --targets targets.json` dry-run first → user confirms → add `--confirm` to really delete. All deletion scripts are preview-only by default; without `--confirm` they never touch anything.
+4. **Delete**: `python scripts/delete_safe.py --targets targets.json` dry-run first → user confirms → add `--confirm` to really delete. All deletion scripts are preview-only by default; without `--confirm` they never touch anything.
    **What you will see**: dry-run lists a verdict plus `hint` for every path (why deleted / why skipped); the real run reports the same per-path results. The user must empty the Recycle Bin before the space is actually reclaimed.
 5. **Re-measure**: run `measure_free.py` again to confirm the number went up.
    **What you will see**: a larger `free_gb`; if it did not move, check FAQ Q1 (refill / transient fluctuation).
 
-WeChat submodule (optional): `python -S scripts/wechat_analyze.py` with no arguments — it auto-detects the WeChat file directory; if not found it tells you to check the path in WeChat Settings → Files.
+WeChat submodule (optional): `python scripts/wechat_analyze.py` with no arguments — it auto-detects the WeChat file directory; if not found it tells you to check the path in WeChat Settings → Files.
 
 **Where to find advanced features** (no full-text searching needed):
 
@@ -68,7 +68,8 @@ For deeper advanced stages (WinSxS / shadow copies / search index / WeChat dedup
 2. **Safety gate (two-tier deletion policy)**:
    - **Relatively-safe junk that PC-manager-class tools detect** (Windows event logs, Prefetch, CBS/DISM/Windows Logs, etc. — system-level, OS-rebuildable caches/logs): may go through `PendingFileRenameOperations` reboot-delete, but **must** meet: ① the user explicitly says "use reboot-delete for this class" or passes `--allow-restart-delete`; ② current process is admin; ③ the dry-run report marks it clearly.
    - **The skill's deep-governance items** (WPS/Adobe/Jianying caches, WeChat files, user Temp, browser caches, Recent/Notifications, etc. — anything close to user data or app state): **must go to Recycle Bin first for the user to empty manually; permanent direct deletion is strictly forbidden**.
-3. **No direct permanent deletion**: forbid `rm -rf` / `del /S /Q` / wildcard mass-delete of system dirs; forbid any Recycle-Bin-bypassing direct delete unless the user confirms file by file. `os.remove` / `shutil.rmtree` must first use `python -S` to check whether the environment's safety hook hijacks it into a Recycle-Bin deadlock; if Recycle Bin can't be guaranteed, fall back to `send2trash` / `SHFileOperationW(FOF_ALLOWUNDO)` / Shell.Application Delete verb — native Windows Recycle Bin interfaces.
+3. **No direct permanent deletion**: forbid `rm -rf` / `del /S /Q` / wildcard mass-delete of system dirs; forbid any Recycle-Bin-bypassing direct deletion unless the user confirms each file. Every confirmed delete goes through the native Windows Recycle-Bin API `SHFileOperationW(FOF_ALLOWUNDO)` (see `delete_to_recyclebin.py`); **never use `python -S` to switch off the host deletion hook**, and never temporarily disable deletion protection. Locked files are reported, never silently hard-deleted; reboot-queue deletion requires explicit `--allow-reboot-queue` and an IRREVERSIBLE warning.
+   - **Bulk threshold 500**: by default a single run stops at 500 targets and offers three exits — split the batch / raise 'bulk delete approval' in Settings > Security Center / authorize one run with `--allow-bulk-once`. **A single authorization has no lower size gate: 3000 or 5000 items all complete in one run, never split at 500.** It affects only this run, changes NO global setting, and is announced in the output. Never auto-bypass at the threshold.
 4. **Before deleting**: run `scripts/scan_safe_targets.py` → present the report **in full to the user** → get **explicit confirmation** → only then run `scripts/delete_safe.py --confirm`.
 5. **Locked files are not force-deleted**: on `WinError 5/32` (in use / locked by AV self-protection), skip and collect; if the user wants "reboot delete", queue via `PendingFileRenameOperations` for next reboot; otherwise leave it for the user to handle manually. Never loop-retry or `-f` force-kill.
 6. **Small-batch verification**: after each batch, re-measure C: free space; continue only after confirming the number rose and the system is stable.
@@ -192,16 +193,16 @@ Dism.exe /Online /Cleanup-Image /StartComponentCleanup
 ### Stage 3 — Shadow copies / System Protection (mostly transient)
 `vssadmin list shadowstorage` to see System Volume Information occupancy. If confirmed real shadow copies (`vssadmin list shadows` has records) rather than a transient value, try first:
 ```
-vssadmin delete shadows /all /quiet
+vssadmin list shadows
 ```
 
-**Bypass: `vssadmin delete` blocked in sandbox / hardened environments**
-In some environments (e.g. the WorkBuddy sandbox) the `delete shadows` subcommand of `vssadmin` is intercepted — even with correct syntax it reports "invalid command", while the read-only `list` still works. Use CIM instead:
+**List first, delete per-ID, confirm each**: `scripts/delete_shadows.py` uses the platform-supported interface — read-only inventory via `vssadmin list shadows` (lists every shadow ID), deletion via `vssadmin delete shadows /shadow=<ID>` one at a time. **If the platform blocks `delete shadows`, the script reports BLOCKED and stops; it never falls back to CIM/WMI or a nested shell** — raise bulk-delete approval in Settings > Security Center, delete manually in an allowed terminal, or authorize one run with `--allow-bulk-once`. Every shadow is a restore point: deletion is IRREVERSIBLE and does NOT go to the Recycle Bin. Dry-run by default; `--confirm` is required to delete.
 ```bash
-python -S scripts/delete_shadows.py
-python -S scripts/delete_shadows.py --confirm
+python scripts/delete_shadows.py                            # read-only inventory
+python scripts/delete_shadows.py --confirm                   # delete each listed shadow
+python scripts/delete_shadows.py --confirm --id <ID>        # delete only this ID
+python scripts/delete_shadows.py --confirm --allow-bulk-once # one authorized run
 ```
-Under the hood it's `Get-CimInstance Win32_ShadowCopy | Remove-CimInstance`, not depending on the `vssadmin delete` subcommand — tested to bypass the interception.
 
 > Lesson: tested System Volume Information at 12.3GB was mostly transient; it auto-recovers after reboot / closing the occupying process — don't force-delete.
 
@@ -241,7 +242,7 @@ For the large footprint of personal messaging tools like `Documents\WeChat Files
 
 **Diagnose (read-only, run this first)**:
 ```bash
-python -S scripts/tmp_env_root_cause.py
+python scripts/tmp_env_root_cause.py
 ```
 Three possible states:
 - `PERSISTED_ON_C_NEEDS_FIX`: registry TEMP/TMP are still on C: -> must fix.
@@ -250,8 +251,8 @@ Three possible states:
 
 **Fix (dry-run by default; `--confirm` required to write)**:
 ```bash
-python -S scripts/tmp_env_root_cause.py --target D:\WorkBuddy\_tmp            # review plan
-python -S scripts/tmp_env_root_cause.py --target D:\WorkBuddy\_tmp --confirm  # USER scope only
+python scripts/tmp_env_root_cause.py --target <scratch-dir>            # review plan
+python scripts/tmp_env_root_cause.py --target <scratch-dir> --confirm  # USER scope only
 ```
 - **USER scope only** (HKCU\Environment); machine scope `C:\WINDOWS\TEMP` belongs to Windows and is **never touched**.
 - The script refuses a `--target` on C: (`target must NOT be on C:`).
@@ -264,14 +265,14 @@ python -S scripts/tmp_env_root_cause.py --target D:\WorkBuddy\_tmp --confirm  # 
 1. **Manually capping directory traversal** → WinSxS 17.2GB misreported as 5.16GB. → Always cap-free `os.walk`.
 2. **Guesstimating estimates** → scan "looks 15GB+" but actually only 8.5GB cleaned; user caught it on the spot. → Must run authoritative breakdown before deleting.
 3. **ResetBase payoff over-estimated** → estimated 1–2GB, actually ~42MB. → Run AnalyzeComponentStore first to see the real reclaimable.
-4. **`rm` hijacked by sitecustomize into a Recycle-Bin deadlock** → always delete files via `python -S` + `os.remove`.
+4. **`rm` intercepted by the host deletion hook** → delete through the native Recycle-Bin API `SHFileOperationW(FOF_ALLOWUNDO)`; never switch the hook off with `python -S`. On the bulk-approval threshold, follow red line 3 (split / raise the setting / authorize once) — no silent bypass.
 5. **Protected-service registry write rejected** → WSearch and other protected services using `winreg.SetValueEx Start` reports `WinError 5`; switch to PowerShell `Set-Service`/`Stop-Service` (SCM API has privilege).
 6. **Domestic AV kernel self-protection** → exiting the GUI **does not** unload the kernel minifilter driver; the driver keeps intercepting rename/move/delete (reports `WinError 5 Access Denied`). Live migration/deletion is impossible; the user must turn off "self-protection" in the AV settings then exit. A "needs user action" item — don't fight it.
 7. **Sandbox blocks `sc.exe`/`reg.exe`** → use `Dism.exe`/`vssadmin`/`powershell` (via python subprocess)/`fsutil` instead.
 8. **Bash calling `powershell` blocked by security policy** → write a Python script that internally `subprocess`-calls the `powershell` CLI; Bash only runs `python script.py`.
 9. **Transient space fluctuation** → after deletion don't panic about "refill"; first check whether `SoftwareDistribution` is empty and whether there's a WU process; confirm it's not Windows Update before concluding (I once misjudged "refill = WinUpdate", corrected after the user screenshot-proved me wrong).
 10. **Cross-drive `shutil.move` copies then deletes** → when the source is locked, it leaves a **truncated copy** on the target drive. Must clean up truncated copies to avoid later junctions pointing at bad data.
-11. **`vssadmin delete shadows` blocked in some sandboxes** → the command syntax is correct, but the `delete` subcommand is intercepted by environment policy. Use PowerShell CIM `Win32_ShadowCopy` deletion (see §3 Stage 3 bypass); wrapped as `scripts/delete_shadows.py`.
+11. **`vssadmin delete shadows` blocked in some sandboxes** → syntax is correct but the `delete` subcommand is intercepted. The script (§3 Stage 3) lists IDs with `vssadmin list shadows`, then deletes each via `vssadmin delete shadows /shadow=<ID>`; on a block it reports BLOCKED and stops — **no CIM/WMI fallback**. Raise bulk-delete approval, delete manually, or use `--allow-bulk-once`.
 12. **Scan script double-counting junction targets** → after a user's WPS Cloud Drive / PC-manager relocation, directories like `C:\WorkBuddy`, `C:\Users\...\Documents\WeChat Files` are often directory junctions (`reparse tag 0xA0000003`). `os.walk` doesn't recognize them and walks through to the target, counting E/S-drive data as C: occupancy, causing inflation like "WeChat 40GB on C:". Scans must exclude junctions by `st_reparse_tag == 0xA0000003`, and the report distinguishes "real C: occupancy" from "junction inflation".
 13. **`send2trash` / `SHFileOperationW` hit by the 8.3 short-name pitfall** → system files with `%`, spaces, or long names (e.g. `Microsoft-Windows-AAD%4Operational.evtx`) may fail with "system cannot find the specified file" when moved to Recycle Bin due to 8.3 short-name conversion. Scripts should prefer the full long path and fall back to `os.path.abspath` + `\\?\` prefix on failure.
 14. **System-locked files not going to Recycle Bin must not be force-deleted** → Windows event-log `.evtx`, Prefetch `.pf`, CBS logs, etc., even after stopping their service, may still be locked by SYSTEM/TrustedInstaller or a kernel minifilter. The skill strictly forbids direct `wevtutil cl` / `del` bypassing Recycle Bin to force-delete. Correct approach: identify → report → if the user insists, then additionally authorize "reboot-delete" (`PendingFileRenameOperations`) or let the user manually handle via Event Viewer / Disk Cleanup.
@@ -301,24 +302,24 @@ All scripts are pure ASCII; deletion scripts default to dry-run and require `--c
 
 ### Measurement
 ```bash
-python -S scripts/measure_free.py C:
+python scripts/measure_free.py C:
 # Output JSON: {free_gb, readings, stable}
 ```
 
 ### Scan safe targets (no cap)
 ```bash
-python -S scripts/scan_safe_targets.py
+python scripts/scan_safe_targets.py
 # Output JSON: per-category bytes + total + cleanable-target list + warnings (stats of unreadable files and human-readable reasons)
 
 # Also generate a browser-openable visual HTML report (category share bar chart + hints)
-python -S scripts/scan_safe_targets.py --html scan_report.html
+python scripts/scan_safe_targets.py --html scan_report.html
 # When publishing to the GitHub / English channel, explicitly use --lang en for an English report:
-python -S scripts/scan_safe_targets.py --html scan_report.html --lang en
+python scripts/scan_safe_targets.py --html scan_report.html --lang en
 
 # Huge tree: scan for at most 120 seconds, then pause BETWEEN targets and save a checkpoint
-python -S scripts/scan_safe_targets.py --html scan_report.html --max-seconds 120
+python scripts/scan_safe_targets.py --html scan_report.html --max-seconds 120
 # Re-run the same command (no --fresh) to resume until complete; --fresh restarts from scratch
-python -S scripts/scan_safe_targets.py --html scan_report.html
+python scripts/scan_safe_targets.py --html scan_report.html
 ```
 Present the result **in full to the user** and wait for confirmation. Long-dir scans print a progress heartbeat to stderr (file count / size / elapsed) — **a progress line is not a freeze**; stdout stays clean JSON. The report language is controlled by `--lang` (`zh` default / `en`); the text resources live in `scripts/locale_zh.json` and `scripts/locale_en.json`; the script body stays pure ASCII and is not translated.
 
@@ -327,9 +328,9 @@ Present the result **in full to the user** and wait for confirmation. Long-dir s
 ### Delete (with allowlist guard + locked-file reboot queue)
 ```bash
 # Dry-run first to see what would be deleted
-python -S scripts/delete_safe.py --targets targets.json
+python scripts/delete_safe.py --targets targets.json
 # After user confirms, really delete
-python -S scripts/delete_safe.py --targets targets.json --confirm
+python scripts/delete_safe.py --targets targets.json --confirm
 ```
 - `targets.json`: `{"paths": ["C:\\Windows\\Temp", ...]}` (from the scan result).
 - Allowlist: only Windows Temp/Panther/Logs/SoftwareDistribution\Download/CodeCache, WER, each user's Local\Temp/Edge Cache/pip, ProgramData's .dmp/.tmp/.log (excluding AV-protected real-time-protection paths) are allowed. **Any path not in the allowlist is skipped and warned.**
@@ -338,13 +339,13 @@ python -S scripts/delete_safe.py --targets targets.json --confirm
 ### System cache/log tiered cleanup (with safety gate)
 ```bash
 # Dry-run: by default only shows deep-governance items → Recycle Bin, system-junk items marked SAFETY GATE
-python -S scripts/clean_system_junk.py
+python scripts/clean_system_junk.py
 
 # Only move deep-governance items to Recycle Bin (event logs / Prefetch / Windows Logs untouched)
-python -S scripts/clean_system_junk.py --confirm
+python scripts/clean_system_junk.py --confirm
 
 # Extra authorization: system-junk items go through PendingFileRenameOperations, deleted at next reboot
-python -S scripts/clean_system_junk.py --confirm --allow-restart-delete
+python scripts/clean_system_junk.py --confirm --allow-restart-delete
 ```
 - Deep-governance items (user Temp, Recent, Notifications, INetCache, ThumbCache, Windows Temp): **must go to Recycle Bin**.
 - System-junk items (Windows Event Logs, Prefetch, `C:\Windows\Logs`): **untouched by default**; only queued for reboot-delete when `--allow-restart-delete` is added.
@@ -352,13 +353,13 @@ python -S scripts/clean_system_junk.py --confirm --allow-restart-delete
 ### Reboot-delete standalone tool
 ```bash
 # View currently-queued reboot operations
-python -S scripts/restart_delete.py --list
+python scripts/restart_delete.py --list
 
 # Dry-run plan
-python -S scripts/restart_delete.py C:\Windows\Logs C:\Windows\Prefetch
+python scripts/restart_delete.py C:\Windows\Logs C:\Windows\Prefetch
 
 # Actually queue PendingFileRenameOperations
-python -S scripts/restart_delete.py C:\Windows\Logs C:\Windows\Prefetch --confirm
+python scripts/restart_delete.py C:\Windows\Logs C:\Windows\Prefetch --confirm
 ```
 
 ### 5.5 Error-code human-readable table (scripts output English hints; restate to the user in their language per this table)
@@ -378,7 +379,7 @@ All scripts, since v1.7.0, output a pure-English `hint` field for lock/permissio
 
 ### WeChat submodule scripts parameter-free (since v1.7.0)
 ```bash
-python -S scripts/wechat_analyze.py
+python scripts/wechat_analyze.py
 ```
 `--root` is now optional: it auto-detects `Documents\WeChat Files` (WeChat 3.x), `Documents\xwechat_files` (WeChat 4.x) and other common locations in order; if none found it clearly lists the tried paths and prompts the user to find the actual storage path in WeChat Settings → Files and pass it via `--root`. WeChat dirs are often tens of GB; the scan has a progress heartbeat throughout.
 
@@ -410,7 +411,7 @@ python -S scripts/wechat_analyze.py
 
 ### 7.1 Category inventory (read-only)
 ```bash
-python -S scripts/wechat_analyze.py --root "$USERPROFILE\Documents\WeChat Files"
+python scripts/wechat_analyze.py --root "$USERPROFILE\Documents\WeChat Files"
 ```
 Output JSON: byte counts and file counts of BackupFiles / FileStorage/File / MsgAttach / Cache / Video / Sns / Msg under each account, plus TOP 20 largest files under FileStorage/File. **Strictly read-only, no delete/modify.**
 
@@ -421,7 +422,7 @@ Decide the next direction:
 
 ### 7.2 Backup dedup (identify true subsets, structure comparison)
 ```bash
-python -S scripts/wechat_backup_inspect.py --root "<wxroot>\<account>\BackupFiles"
+python scripts/wechat_backup_inspect.py --root "<wxroot>\<account>\BackupFiles"
 ```
 - Parse each `android_<hex>` backup dir's `BAK_0_TEXT` size + `BAK_N_MEDIA` segment sizes
 - Use segment-size signatures to identify true subsets: A contains all of B's MEDIA segments and TEXT bytes match, and A's segment count is strictly greater → B is a subset of A
@@ -433,21 +434,21 @@ python -S scripts/wechat_backup_inspect.py --root "<wxroot>\<account>\BackupFile
 ### 7.3 Received/sent file content dedup (md5 true dedup)
 ```bash
 # 1) Generate plan (with HTML review report)
-python -S scripts/wechat_dedup_plan.py \
+python scripts/wechat_dedup_plan.py \
     --root "$USERPROFILE\Documents\WeChat Files" \
     --cache file_dedup_cache.json \
     --out ./dedup_out
 #    The report is Chinese by default; when publishing to the English (GitHub)
 #    channel use --lang en for an English report:
-#    python -S scripts/wechat_dedup_plan.py --root ... --out ./dedup_out --lang en
+#    python scripts/wechat_dedup_plan.py --root ... --out ./dedup_out --lang en
 
 # 2) Open ./dedup_out/wechat_dedup_report.html in a browser
 #    (searchable, filter by "filename mismatch only", expand each copy's real path)
 #    user checks group by group, tell me "keep multiple copies of some group" if needed
 
 # 3) Execute (dry-run by default; must --confirm to actually send to Recycle Bin)
-python -S scripts/wechat_dedup_recycle.py --plan ./dedup_out/file_dedup_plan.json
-python -S scripts/wechat_dedup_recycle.py --plan ./dedup_out/file_dedup_plan.json --confirm
+python scripts/wechat_dedup_recycle.py --plan ./dedup_out/file_dedup_plan.json
+python scripts/wechat_dedup_recycle.py --plan ./dedup_out/file_dedup_plan.json --confirm
 ```
 - **md5 content hash** (not filename matching) → true dedup, no false damage
 - Keep rule: within the same md5 group keep the **shortest basename** (most likely the original), send the rest to Recycle Bin
@@ -496,7 +497,7 @@ Experience ordering: delete "video" and "file" first (usually safe), then decide
 | `scripts/measure_free.py` | C: free measurement (3 stable reads) | - |
 | `scripts/scan_safe_targets.py` | system safe-target scan (no cap) | - (read-only) |
 | `scripts/delete_safe.py` | system safe-target deletion (allowlist guard) | ✅ |
-| `scripts/delete_shadows.py` | shadow-copy deletion (CIM bypass when vssadmin blocked) | ✅ |
+| `scripts/delete_shadows.py` | shadow-copy deletion via standard interface (vssadmin list + per-ID delete; stops when blocked, optional one-time authorization) | ✅ |
 | `scripts/wechat_analyze.py` | WeChat dir category inventory (**parameter-free auto-detect**) | - (read-only) |
 | `scripts/delete_to_recyclebin.py` | generic "move to Recycle Bin" executor (files/dirs, dry-run) | ✅ |
 | `scripts/clean_system_junk.py` | system cache/log scan + tiered handling by safety gate (Recycle Bin / reboot-delete) | ✅ |
@@ -546,6 +547,9 @@ Yes: `--max-seconds 120` sets a per-run budget. At the cap it does NOT truncate 
 ---
 
 ## 9. Versions and changes
+
+- **v1.13.0** (2026-12-11): **Security hardening — remove every implicit bypass of the host safety policy, switch to platform-supported paths plus explicit authorization, WITHOUT losing cleanup capability.** ① Drop all `python -S` (which disables the sitecustomize delete hook); all deletes go through `delete_to_recyclebin.py`'s native `SHFileOperationW(FOF_ALLOWUNDO)` Recycle Bin. ② `delete_shadows.py` moves from the CIM `Win32_ShadowCopy` bypass to `vssadmin list shadows` (list IDs) + `vssadmin delete shadows /shadow=<ID>` per item; on a block it reports BLOCKED and stops. ③ `delete_safe.py` permanent deletes become Recycle-Bin deletes; locked files are reported, never silently hard-deleted or reboot-queued; reboot deletion needs explicit `--allow-reboot-queue` with an IRREVERSIBLE warning. ④ `clean_system_junk.py` excludes `Security.evtx` by default and lists each deferred-delete item with an irreversibility notice. ⑤ `scan_safe_targets.py` HTML report `html.escape`s path/sample/hint. ⑥ `wechat_dedup_plan.py` force-rehashes flagged groups so a signature-cache hit never decides an irreversible plan. ⑦ Bulk threshold defaults to 500: stop at the threshold with three exits (split / raise the setting / `--allow-bulk-once`); **a single authorization has no lower size gate — 3000/5000 all complete in one run, never split at 500, affecting only this run and changing NO global setting**.
+
 - **v1.12.0** (2026-12-11): **Corrects a directional error in v1.11.0 — replaces "stop at the cap" with "pause at a target boundary + resumable checkpoint".** v1.11.0 added `--max-seconds` to satisfy a review's "timeout protection" finding by stopping at the cap, skipping remaining roots and marking the result PARTIAL — that deliberately abandons the very large directories most likely to hide junk, directly conflicting with this skill's §0/§4 rule "never cap directory traversal; a big directory is slow rather than truncated". This is a regression. This release redefines timeout protection as **letting the user pause safely and resume, not abandon the scan**: (1) `scan_safe_targets.py` drops `TimeBudget` and all file-level break/skip; `dir_size` is back to full unbounded traversal; the time budget is checked only BETWEEN targets, so a pause happens at a boundary with the current directory fully scanned. (2) Adds a checkpoint file (`scan_state.json` / `--state-file`) written atomically after each target; the `scan` field is now `complete/paused/max_seconds/elapsed_seconds/targets_done/targets_total/checkpoint/resume_hint`; re-running the same command resumes by skipping finished targets, while `--fresh` restarts from scratch; the checkpoint is auto-removed on completion. (3) Bilingual warnings change from "partial result, don't trust it" to "paused, not finished — re-run to resume", keys `partial_*` -> `paused_*`. (4) Keeps what the review asked for: a settable budget, progress heartbeat and a recoverable interruption — without truncation. (5) Fills the online version-history gap: this release's changelog covers every version after v1.9.2. (6) Bump 1.11.0 -> 1.12.0. Chinese/English docs and all three copies synced; isolated tests 18/18 pass (full scan / pause+checkpoint / resume / --fresh).
 
 - **v1.11.0** (2026-12-11): Rework against the 1.9.2 review (composite 4.6/5). Each finding was first checked against the CURRENT build — human-readable hints, FAQ and parameter-free WeChat scripts had already landed in v1.7.0, so only real gaps were fixed: (1) `scan_safe_targets.py` gained `--max-seconds N` (default 0 = no limit): stops at the cap, adds a `scan` field to JSON (complete/max_seconds/elapsed_seconds/timed_out_paths/skipped_paths), a bilingual warning at the top of the HTML report, and a plain-language stderr note — a partial inventory can no longer be mistaken for a finished scan. Wording lives in locale JSON; the script stays pure ASCII. (2) Quick Start: every one of the 5 steps now says what you will see and how to judge success, plus a "where to find advanced features" index. (3) Added §0.5 capability-boundaries one-page table. (4) Added §5 "common argument conventions" table. (5) Added a `scan.complete=false` row to §5.5 and FAQ Q11. (6) Version bumped 1.10.0 -> 1.11.0 (MINOR: new opt-in cap, backward compatible). Local rework only; not published.
@@ -562,7 +566,7 @@ Yes: `--max-seconds 120` sets a per-run budget. At the cap it does NOT truncate 
 - **v1.5.0** (2026-10-12): ① Stage 1 WPS cache governance added **WPS Cloud Drive client local file cache** `%LOCALAPPDATA%\kingsoft\WPS Cloud Files\userdata\<user>\filecache\cachedata`, typically 10–30GB, doesn't affect the cloud-synced master, safe to clean; ② `scripts/scan_safe_targets.py` includes this cache path in the scan; ③ version bumped locally to 1.5.0.
 - **v1.4.0** (2026-10-08): ① added §2.5 "Why we beat PC managers: strategy difference and authorization tiers", explaining clearly why PC-manager-class tools are conservative (default auto-execute, afraid to touch system-locked files, don't identify deep cache dirs, don't detect junction inflation) and why we're more thorough (dry-run + tiered authorization + Recycle-Bin/reboot-delete double fallback). ② Using this round's 420MB+ genuinely cleanable items as example, gave a comparison table of the same class of junk under PC manager vs this skill. ③ Versions aligned to 1.4.0 on both ends.
 - **v1.3.0** (2026-10-08): ① deletion policy upgraded to "**all files must go to Recycle Bin first, emptied by the user manually; no direct permanent deletion**", added `scripts/delete_to_recyclebin.py` as the unified Recycle Bin entry. ② Added Stage 3.5 "system cache/log Recycle-Bin-ization", added `scripts/clean_system_junk.py` covering Windows event logs, Prefetch, Temp, Recent, Notifications, INetCache, ThumbCache. ③ **Added safety-gate tiers**: PC-manager-class default-detected system safe junk (Windows event logs, Prefetch, `C:\Windows\Logs`, etc.) may go through **reboot-delete** (`PendingFileRenameOperations`, needs `--allow-restart-delete`); the skill's deep-governance items (WPS/Adobe/Jianying caches, user Temp, browser caches, Recent/Notifications, etc.) **must go to Recycle Bin first**. Added `scripts/restart_delete.py`. ④ §0 safety red lines added the safety-gate tiers; §3 Stage 1 expanded Adobe / Jianying / WPS cache rules (deletable, don't uninstall). ⑤ §4 added pitfalls #13 (junction inflation detection), #14 (send2trash 8.3 short-name pitfall), #15 (system-locked files not in Recycle Bin must not be force-deleted), and fixed numbering mess. ⑥ Script list synced.
-- **v1.2.1** (2026-10-08): added `scripts/delete_shadows.py`, using PowerShell CIM `Win32_ShadowCopy` to bypass some sandboxes' interception of the `vssadmin delete shadows` subcommand; §3 Stage 3 added the bypass note; §4 added pitfall #12; script list synced. Also fixed `delete_safe.py` per-user subdir allowlist path joining (v1.2.1 bugfix).
+- **v1.2.1** (2026-10-08): added `scripts/delete_shadows.py`, using PowerShell CIM `Win32_ShadowCopy` to bypass some sandboxes' interception of the `vssadmin delete shadows` subcommand; §3 Stage 3 added the bypass note; §4 added pitfall #12; script list synced. Also fixed `delete_safe.py` per-user subdir allowlist path joining (v1.2.1 bugfix). **SUPERSEDED in v1.13.0: the CIM bypass was removed; deletion now uses standard `vssadmin` per-ID interface with explicit authorization.**
 - **v1.2.0** (2026-09-06): ① Added §4 pitfall #11 "domestic PC-manager-class tool 'software relocation' real-time mirror" — before deleting C: personal data you must confirm whether a cross-disk real-time mirror exists, otherwise the mirror disk deletes in sync (second-level mtime alignment is ironclad proof; parent-dir mtime can't be "frozen" evidence). ② Relaxed the WeChat submodule's disclosure: v1.1.0 over-redacted and hid the "WeChat cleanup" new feature; this version restores it as an openly named feature (§7 calls out WeChat directly, front summary names it). ③ Privacy redaction added "personal finance / settlement sensitive words" interception, closing the gap where the SkillHub listing leaked personal financial details. ④ Version aligned to 1.2 on both ends.
 - **v1.1.0** (2026-09-06): added Stage 6 WeChat submodule (4 scripts + full four-step pipeline doc); synced safety red lines, Stage 4, §4 pitfalls — all mentions of "specific domestic AV names / specific user dirs" redacted to generic descriptions (self-check passed).
 - **v1.0.x**: initial five-stage pipeline + 10-point pitfall list

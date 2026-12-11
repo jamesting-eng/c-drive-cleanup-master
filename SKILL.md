@@ -2,8 +2,9 @@
 name: c-drive-cleanup-master
 slug: c-drive-cleanup-master
 displayName: C-Drive Cleanup Master
-version: "1.9.2"
-summary: Safely free up Windows C: drive space — full measure/scan/clean pipeline with built-in red lines and a pitfall list. Includes a WeChat cleanup submodule, real-time mirror avoidance for domestic PC managers, junction inflation detection, and a two-tier safety-gate deletion policy (system junk may go through reboot-delete / deep-governance items must go to Recycle Bin), live scan progress heartbeat, HTML visual reports, automatic WeChat directory detection, and human-readable error-code translation.
+version: "1.11.0"
+summary: |
+  Safely free up Windows C: drive space — full measure/scan/clean pipeline with built-in red lines and a pitfall list. Includes a WeChat cleanup submodule, real-time mirror avoidance for domestic PC managers, junction inflation detection, and a two-tier safety-gate deletion policy (system junk may go through reboot-delete / deep-governance items must go to Recycle Bin), live scan progress heartbeat, HTML visual reports, automatic WeChat directory detection, human-readable error-code translation, and a scan time cap (--max-seconds marks a PARTIAL result instead of silently showing an incomplete inventory).
 license: MIT
 tags:
   - windows
@@ -12,7 +13,7 @@ tags:
   - system-maintenance
   - windows-optimization
 description: |
-  An expert workflow skill for safely freeing Windows C: drive space. Use it when the user says "clean C drive" / "C drive is full" / "C drive is red" / "disk cleanup" / "WinSxS too big" / "Windows Temp takes too much space" / "free up my C drive" / "C-Drive Cleanup Master".
+  An expert workflow skill for safely freeing Windows C: drive space. Use it when the user says "clean C drive" / "C drive is full" / "C drive is red" / "disk cleanup" / "WinSxS too big" / "Windows Temp takes too much space" / "free up my C drive" / "C-Drive Cleanup Master" / "system drive is full" / "C is almost out of space" / "help me free some C drive space".
   The skill ships with: hard red lines (never delete personal/project data by mistake), a measurement discipline (fsutil, 3 stable reads; never cap directory traversal manually), an estimation discipline (must run authoritative breakdowns before deleting; no guesstimating reclaim size), a six-stage cleanup pipeline (temp/cache/logs / WinSxS via DISM / shadow copies / recycle-bin-ize system caches / disable search index / WeChat submodule), and every pitfall encountered during a real 4.7GB→27GB cleanup (capped traversal miscount, ResetBase near-zero payoff, delete three-step in cloud-sync environments, protected services via SCM API not registry, domestic AV kernel self-protection locking files, sandbox blocks sc/reg but allows Dism/vssadmin, transient space fluctuation is normal, junction target double-counting in scans, system-locked files that can't go to Recycle Bin must not be force-deleted).
   All deletion scripts are pure ASCII, default to dry-run, and require explicit --confirm to actually act.
 agent_created: true
@@ -30,12 +31,28 @@ Safely bring a Windows C: drive back from "red" to a healthy level. Core princip
 You don't need to read the whole doc first. Follow these 5 steps; one command per step, with safety built in:
 
 1. **Baseline measurement**: `python -S scripts/measure_free.py C:` — note the free GB.
-2. **Scan**: `python -S scripts/scan_safe_targets.py --html scan_report.html` — outputs JSON (stdout) + a browser-openable visual report; the `warnings` field lists "unreadable files" with human-readable reasons (locked files are normal; the report stays valid).
+   **What you will see**: a JSON with `free_gb` and 3 readings; only `stable=true` counts as a baseline.
+2. **Scan**: `python -S scripts/scan_safe_targets.py --html scan_report.html` — outputs JSON (stdout) + a browser-openable visual report; the `warnings` field lists "unreadable files" with human-readable reasons (locked files are normal; the report stays valid). For a huge tree add `--max-seconds 120`: scanning stops at the cap and the report is explicitly marked PARTIAL — **never treat it as a complete inventory**.
+   **What you will see**: `total_gb` (reclaimable junk) plus per-category detail in JSON; `scan.complete=true` means the scan finished. Progress lines on stderr are a heartbeat, not a freeze.
 3. **Show the user**: present the scan table + total to the user and **wait for explicit confirmation**.
+   **What you will see**: one unambiguous "go ahead" from the user — without it, stop at step 3.
 4. **Delete**: `python -S scripts/delete_safe.py --targets targets.json` dry-run first → user confirms → add `--confirm` to really delete. All deletion scripts are preview-only by default; without `--confirm` they never touch anything.
+   **What you will see**: dry-run lists a verdict plus `hint` for every path (why deleted / why skipped); the real run reports the same per-path results. The user must empty the Recycle Bin before the space is actually reclaimed.
 5. **Re-measure**: run `measure_free.py` again to confirm the number went up.
+   **What you will see**: a larger `free_gb`; if it did not move, check FAQ Q1 (refill / transient fluctuation).
 
 WeChat submodule (optional): `python -S scripts/wechat_analyze.py` with no arguments — it auto-detects the WeChat file directory; if not found it tells you to check the path in WeChat Settings → Files.
+
+**Where to find advanced features** (no full-text searching needed):
+
+| What you want | Jump to |
+|---|---|
+| Delete system logs/caches after scanning (extra authorization) | §5 "System cache/log tiered cleanup" + `clean_system_junk.py` |
+| How much WinSxS can really save | §3 Stage 2 (run `/AnalyzeComponentStore` first) |
+| Shadow copies taking space | §3 Stage 3 |
+| WeChat backup / received-file dedup | §7.2 / §7.3 (run `wechat_analyze.py` first to see what is big) |
+| Space refilled after cleanup | §3 Stage 7 + §0 red lines + FAQ Q1 |
+| An error message you cannot read | §5.5 error-code table |
 
 For deeper advanced stages (WinSxS / shadow copies / search index / WeChat dedup) see §3–§7 below; for errors check the §5.5 error-code table first.
 
@@ -55,6 +72,19 @@ For deeper advanced stages (WinSxS / shadow copies / search index / WeChat dedup
 4. **Before deleting**: run `scripts/scan_safe_targets.py` → present the report **in full to the user** → get **explicit confirmation** → only then run `scripts/delete_safe.py --confirm`.
 5. **Locked files are not force-deleted**: on `WinError 5/32` (in use / locked by AV self-protection), skip and collect; if the user wants "reboot delete", queue via `PendingFileRenameOperations` for next reboot; otherwise leave it for the user to handle manually. Never loop-retry or `-f` force-kill.
 6. **Small-batch verification**: after each batch, re-measure C: free space; continue only after confirming the number rose and the system is stable.
+
+## 0.5 Capability boundaries at a glance (all scattered details in one page)
+
+| Area | What this skill can do | What it explicitly cannot / will not do |
+|---|---|---|
+| Scan | C: allowlisted cache/temp/log roots + WeChat category inventory; JSON and HTML reports | Never reads personal-data directory contents, never walks through junctions into other disks, never does a full-disk file search |
+| Delete | Allowlisted system junk; deep-governance items to Recycle Bin, system junk via explicitly authorized reboot-delete | No permanent deletion, no personal/project data, no directory the user marked "do not touch / keep", no encrypted chat DB or license data |
+| Repair | WinSxS analysis (DISM), shadow-copy verification, TEMP/TMP root-cause diagnosis and fix (user scope only) | No machine-level environment changes, no replacement for AV or Windows Update, no promise on WinSxS savings (measure first) |
+| WeChat | Directory inventory, true-subset backup detection, md5 dedup of received/sent files (plan → human review → Recycle Bin) | Cannot clear the cache inside the WeChat app for the user, does not decrypt chat databases |
+| Platform | Windows 10/11; Chinese by default, switchable to an English report | No macOS / Linux; no guarantee under managed enterprise endpoint policies |
+| Confirmation | Every deletion is dry-run by default and requires `--confirm` | Never guesses what you want deleted; without explicit confirmation it stops at the report stage |
+
+If anything conflicts with this table, §0 (Safety Red Lines) wins.
 
 ---
 
@@ -205,6 +235,30 @@ For the large footprint of personal messaging tools like `Documents\WeChat Files
 
 ---
 
+### Stage 7 - Root-cause fix: TEMP/TMP environment variables (mandatory after cleanup, or space refills)
+
+**Why this stage exists**: Vitest / Playwright / Chromium and similar test tools all write to `os.tmpdir()`, which on Windows resolves to the user-level `TEMP`/`TMP` variables. If those point to C: (the default `C:\Users\<user>\AppData\Local\Temp`), **every test run adds several GB back to C:** and the drive refills right after a cleanup. Real case: 18 GB of test junk was cleaned, but the root cause was user-level TEMP/TMP still on C:; redirecting them to another drive was the actual fix.
+
+**Diagnose (read-only, run this first)**:
+```bash
+python -S scripts/tmp_env_root_cause.py
+```
+Three possible states:
+- `PERSISTED_ON_C_NEEDS_FIX`: registry TEMP/TMP are still on C: -> must fix.
+- `FIXED_BUT_CURRENT_PROCESS_STALE`: registry already points elsewhere, but this process inherited the old value -> new processes use the fixed path; restart long-running ones.
+- `HEALTHY`: all good.
+
+**Fix (dry-run by default; `--confirm` required to write)**:
+```bash
+python -S scripts/tmp_env_root_cause.py --target D:\WorkBuddy\_tmp            # review plan
+python -S scripts/tmp_env_root_cause.py --target D:\WorkBuddy\_tmp --confirm  # USER scope only
+```
+- **USER scope only** (HKCU\Environment); machine scope `C:\WINDOWS\TEMP` belongs to Windows and is **never touched**.
+- The script refuses a `--target` on C: (`target must NOT be on C:`).
+- Creates `TEMP` / `TMP` subdirectories on the destination drive.
+- **Tell the user the impact**: already-running processes keep the old environment; only **newly launched processes** pick up the change. Long-running CI/test processes must be restarted.
+- If the repo hardcodes a C: temp path (`grep -r "AppData.Local.Temp\|LOCALAPPDATA.*Temp"`), fix it separately; otherwise no code change is needed - tools following `os.tmpdir()` adapt automatically.
+
 ## 4. Pitfall list (each is a hard-won lesson)
 
 1. **Manually capping directory traversal** → WinSxS 17.2GB misreported as 5.16GB. → Always cap-free `os.walk`.
@@ -225,9 +279,23 @@ For the large footprint of personal messaging tools like `Documents\WeChat Files
 
 ---
 
+16. **Exclusion sets must be hard-filtered in code during batch deletion** → real incident: a directory was hand-marked "do not touch" when building the candidate list, but batch arguments were assembled directly from the candidate JSON with no second pass through the exclusion set, so it went to the Recycle Bin too. Iron rule: **the exclusion set must be a hard code filter** (excluded = {...}; paths = [p for p in candidates if p.name not in excluded]), not just a natural-language note in a prompt; review the dry-run report item by item before confirm.
+17. **Diagnostic scripts reading env vars: hand-written ctypes Win32 calls can fail silently and fall back to a STALE value** → real incident: tmp_env_root_cause.py first used ctypes.RegOpenKeyExW to read HKCU\Environment; wrong argtypes/restype made the call fail, the silent except fell back to os.environ, and that process had inherited the PRE-CHANGE value, so the tool reported "root cause still on the C drive" when the registry had already been fixed. Iron rules: (1) read the Windows registry with the stdlib winreg module, never hand-written ctypes; (2) any fallback must be flagged precise:false in output, never presented as truth; (3) diagnostic scripts must be tested against a KNOWN state before shipping (pre-fix should report PERSISTED_ON_C_NEEDS_FIX, post-fix FIXED_BUT_CURRENT_PROCESS_STALE), otherwise it is a fake diagnosis.
+
 ## 5. Companion script usage
 
 All scripts are pure ASCII; deletion scripts default to dry-run and require `--confirm` to actually act.
+
+**Common argument conventions** (naming is consistent across scripts — no re-learning per script):
+
+| Argument | Meaning | Used by |
+|---|---|---|
+| `--confirm` | switch from dry-run to real execution; **without it nothing is touched** | delete_safe / clean_system_junk / restart_delete / tmp_env_root_cause / wechat_dedup_recycle |
+| `--lang zh\|en` | report language (Chinese by default) | scan_safe_targets / wechat_dedup_plan |
+| `--html PATH` | also write a visual HTML report | scan_safe_targets |
+| `--max-seconds N` | scan time cap in seconds (0 = no limit); expiry marks `scan.complete=false` | scan_safe_targets |
+| `--allow-restart-delete` | extra authorization: queue system junk for reboot-delete | clean_system_junk |
+| `--root PATH` | WeChat file root (optional, auto-detected) | wechat_analyze / wechat_dedup_plan |
 
 ### Measurement
 ```bash
@@ -244,8 +312,13 @@ python -S scripts/scan_safe_targets.py
 python -S scripts/scan_safe_targets.py --html scan_report.html
 # When publishing to the GitHub / English channel, explicitly use --lang en for an English report:
 python -S scripts/scan_safe_targets.py --html scan_report.html --lang en
+
+# Huge tree: scan for at most 120 seconds, then stop and mark the result partial
+python -S scripts/scan_safe_targets.py --html scan_report.html --max-seconds 120
 ```
 Present the result **in full to the user** and wait for confirmation. Long-dir scans print a progress heartbeat to stderr (file count / size / elapsed) — **a progress line is not a freeze**; stdout stays clean JSON. The report language is controlled by `--lang` (`zh` default / `en`); the text resources live in `scripts/locale_zh.json` and `scripts/locale_en.json`; the script body stays pure ASCII and is not translated.
+
+**Reading the time cap**: JSON now carries a `scan` field — `complete=true` means the scan finished; `complete=false` means `--max-seconds` fired, and `timed_out_paths` / `skipped_paths` name what was not reached. The HTML report also shows a prominent warning. **This is a partial inventory — never conclude "the drive is clean" from it**: raise the cap and re-run, or scan slow roots (user Temp, Edge caches, ...) separately.
 
 ### Delete (with allowlist guard + locked-file reboot queue)
 ```bash
@@ -296,6 +369,7 @@ All scripts, since v1.7.0, output a pure-English `hint` field for lock/permissio
 | SHFileOperationW returns 32/2/124 | **unreliable error code**: the file most likely actually went to Recycle Bin | re-check with `os.path.exists` before judging; don't rush to retry |
 | Dism 0x80070005 | not a permission issue! there's uninstall leftover in `PendingFileRenameOperations` | a normal reboot fixes it; re-run DISM after reboot |
 | progress line appears on stderr mid-scan | normal heartbeat (large-dir scan is slow), not a freeze | let it finish; for speed see §4 #12 junction exclusion |
+| scan output has `scan.complete=false` | `--max-seconds` fired; only part of the tree was scanned | do NOT say "already clean"; raise the cap or scan roots separately |
 
 ### WeChat submodule scripts parameter-free (since v1.7.0)
 ```bash
@@ -313,6 +387,7 @@ python -S scripts/wechat_analyze.py
 4. Wait for the user's **batch-by-batch confirmation** (e.g. "clean temp caches first" then "touch WinSxS next").
 5. After each deletion batch → re-`measure_free.py` → confirm it rose, no anomaly → continue.
 6. At the end give a 《C: Cleanup Report》: start → per-stage reclaim → end → remaining risk items (e.g. the 1GB locked by AV self-protection, items auto-rebuilt after reboot).
+6.5 **Run Stage 7 root-cause fix after every cleanup**: execute `tmp_env_root_cause.py`; if `PERSISTED_ON_C_NEEDS_FIX`, explain impact (USER scope only, new processes only, restart long-running ones) and get confirmation before `--confirm`. Cleaning without this is temporary - test tools refill C: through `os.tmpdir()`.
 7. Never touch the red line throughout; for locked items queue reboot or hand to the user — no forcing.
 
 ---
@@ -460,9 +535,16 @@ No. Large dirs (WinSxS, WeChat tens of GB) naturally take a while; stderr has a 
 **Q10: Which directories must never be touched?**
 `Documents` / `Desktop` / `Downloads` / `Pictures` and other personal dirs (unless the user specifies item by item), WeChat `Msg/*.db` (encrypted chat DB), `%ProgramData%\Adobe\OOBE` (license/login data), `SoftwareDistribution\DataStore`, and any directory the user marked "do not touch / keep". See §0 for details.
 
+**Q11: Can I put a time limit on a slow scan?**
+Yes: `--max-seconds 120` stops after 120 seconds, marks `scan.complete=false` in JSON, and shows a warning at the top of the HTML report. **That is a partial result — do not conclude the drive is clean.** Raise the cap, or scan large roots (Edge caches, user Temp, ...) separately.
+
 ---
 
 ## 9. Versions and changes
+- **v1.11.0** (2026-12-11): Rework against the 1.9.2 review (composite 4.6/5). Each finding was first checked against the CURRENT build — human-readable hints, FAQ and parameter-free WeChat scripts had already landed in v1.7.0, so only real gaps were fixed: (1) `scan_safe_targets.py` gained `--max-seconds N` (default 0 = no limit): stops at the cap, adds a `scan` field to JSON (complete/max_seconds/elapsed_seconds/timed_out_paths/skipped_paths), a bilingual warning at the top of the HTML report, and a plain-language stderr note — a partial inventory can no longer be mistaken for a finished scan. Wording lives in locale JSON; the script stays pure ASCII. (2) Quick Start: every one of the 5 steps now says what you will see and how to judge success, plus a "where to find advanced features" index. (3) Added §0.5 capability-boundaries one-page table. (4) Added §5 "common argument conventions" table. (5) Added a `scan.complete=false` row to §5.5 and FAQ Q11. (6) Version bumped 1.10.0 -> 1.11.0 (MINOR: new opt-in cap, backward compatible). Local rework only; not published.
+
+- **v1.10.0** (2026-12-06): (1) Added **Stage 7 root-cause fix** - Vitest / Playwright / Chromium write to `os.tmpdir()`, so user-level TEMP/TMP pointing at C: refills the drive after every cleanup. New `scripts/tmp_env_root_cause.py` diagnoses three states (PERSISTED_ON_C_NEEDS_FIX / FIXED_BUT_CURRENT_PROCESS_STALE / HEALTHY), dry-run by default, `--confirm` changes USER scope only (HKCU\Environment), never machine scope, refuses a C: target, and clearly states that only new processes pick up the change. (2) Pitfall 16: exclusion sets must be hard-filtered in code (a real incident moved a marked "do not touch" directory to the Recycle Bin). (3) Pitfall 17: read registry with stdlib winreg, never hand-written ctypes; a silent fallback to stale os.environ produced a fake diagnosis. (4) SOP gained the Stage 7 step. (5) Version bumped 1.9.2 -> 1.10.0 (MINOR: new stage + script, backward compatible).
+
 
 - **v1.9.2** (2026-10-23): **Version-history copy second pass** — removed the quoted examples of the banned release-process terms from the v1.9.1 cleanup note, so §9 contains zero such words literally. No functional changes; documentation-only fix.
 - **v1.9.1** (2026-10-23): **Version-history copy cleanup** — removed release-process framings from §9 entries and the changelog, keeping only per-version "what changed" statements. No functional changes; documentation-only fix.

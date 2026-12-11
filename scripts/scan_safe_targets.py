@@ -1,6 +1,33 @@
-import os, sys, json, argparse
+import os, sys, json, argparse, time
 
 from _cli_utils import Progress, friendly_error, error_code, load_locale
+
+
+class TimeBudget:
+    """Optional hard cap for a read-only scan.
+
+    A huge tree (WinSxS, cloud-drive junctions, tens of GB of WeChat data) can
+    take a long time.  The progress heartbeat already proves it is not hung;
+    this budget additionally lets the caller STOP after N seconds.  On expiry
+    the result is explicitly marked partial -- never silently presented as a
+    complete scan, so nobody deletes based on a half-finished inventory.
+    """
+    def __init__(self, seconds):
+        self.limit = seconds if seconds > 0 else 0
+        self.deadline = time.monotonic() + seconds if seconds > 0 else None
+        self.timed_out_paths = []
+        self.skipped_paths = []
+
+    def expired(self):
+        return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def note_timeout(self, path):
+        if path not in self.timed_out_paths:
+            self.timed_out_paths.append(path)
+
+    def note_skipped(self, path):
+        if path not in self.skipped_paths:
+            self.skipped_paths.append(path)
 
 # Bulk-safe roots: deletable wholesale (these are caches/temp/logs, not live data)
 SAFE_ROOTS = [
@@ -32,9 +59,10 @@ WPS_CACHE_GLOBS = [
 ]
 
 
-def dir_size(path, errors=None):
+def dir_size(path, errors=None, budget=None):
     tot = 0
     prog = Progress(os.path.basename(path) or path)
+    checked = 0
     try:
         for root, _, files in os.walk(path):
             for f in files:
@@ -47,6 +75,15 @@ def dir_size(path, errors=None):
                     if errors is not None:
                         errors.append({"path": fp, "code": error_code(e),
                                        "hint": friendly_error(e)})
+                checked += 1
+                # Check the clock at a coarse interval, not per file: getsize
+                # on a slow cloud placeholder can itself block for seconds.
+                if budget is not None and checked % 128 == 0 and budget.expired():
+                    budget.note_timeout(path)
+                    break
+            if budget is not None and budget.expired():
+                budget.note_timeout(path)
+                break
     except OSError as e:
         if errors is not None:
             errors.append({"path": path, "code": error_code(e),
@@ -134,6 +171,13 @@ def write_html(out, html_path, lang="zh"):
             "<td><div>%.1f%%</div><div class=bar><i style=\"width:%.1f%%\"></i></div></td></tr>"
             % (len(cats) + 1, L["pd_label"], sample, more,
                pj["bytes"] / 1048576.0, pct, pct))
+    warns = []
+    scan = out.get("scan", {})
+    if not scan.get("complete", True):
+        # Put this FIRST: a partial inventory must never be mistaken for a
+        # clean bill of health and used as the basis for a delete decision.
+        warns.append('<div class="warn"><b>%s</b> %s</div>'
+                     % (L["partial_title"], L["partial_body"]))
     if out["warnings"].get("unreadable_files"):
         hint_map = L.get("hint_map", {})
         h = "".join("<li>%s (x%d)</li>"
@@ -141,10 +185,9 @@ def write_html(out, html_path, lang="zh"):
                     for w in out["warnings"].get("hints", []))
         warn_title = L["warn_title"].replace(
             "__N__", str(out["warnings"]["unreadable_files"]))
-        warn = ('<div class="warn"><b>%s</b> %s<ul>%s</ul></div>'
-                % (warn_title, L["warn_body"], h))
-    else:
-        warn = ""
+        warns.append('<div class="warn"><b>%s</b> %s<ul>%s</ul></div>'
+                     % (warn_title, L["warn_body"], h))
+    warn = "".join(warns)
     import datetime
     html = (HTML_TMPL
             .replace("__LANG__", L["html_lang"])
@@ -175,7 +218,13 @@ def main():
                     help="also write a visual HTML report to this path")
     ap.add_argument("--lang", choices=["zh", "en"], default="zh",
                     help="report language: zh (default, SkillHub) or en (GitHub)")
+    ap.add_argument("--max-seconds", type=int, default=0, metavar="N",
+                    help="stop after N seconds and mark the result PARTIAL "
+                         "(0 = no limit, the default)")
     args = ap.parse_args()
+
+    budget = TimeBudget(args.max_seconds)
+    started = time.monotonic()
 
     out = {"categories": {}, "programdata_junk": {"bytes": 0, "count": 0, "sample": []}}
     errors = []
@@ -183,8 +232,11 @@ def main():
 
     # 1) Bulk-safe roots
     for root in SAFE_ROOTS:
+        if budget.expired():
+            budget.note_skipped(root)
+            continue
         if os.path.isdir(root):
-            s = dir_size(root, errors)
+            s = dir_size(root, errors, budget)
             if s > 0:
                 out["categories"][root] = s
                 total += s
@@ -195,12 +247,21 @@ def main():
     if os.path.isdir(users):
         for u in os.listdir(users):
             base = os.path.join(users, u)
+            if budget.expired():
+                # One plain-language entry beats a raw list of system account
+                # names (All Users, Default, desktop.ini, ...) that a novice
+                # cannot interpret.
+                budget.note_skipped(users + " (remaining user profiles)")
+                break
             if not os.path.isdir(base):
                 continue
             for sub in USER_SUBDIRS:
                 p = os.path.join(base, sub)
+                if budget.expired():
+                    budget.note_skipped(p)
+                    continue
                 if os.path.isdir(p):
-                    s = dir_size(p, errors)
+                    s = dir_size(p, errors, budget)
                     if s > 0:
                         out["categories"][p] = s
                         total += s
@@ -208,8 +269,11 @@ def main():
             for pattern in WPS_CACHE_GLOBS:
                 import glob as _glob
                 for p in _glob.glob(os.path.join(base, pattern)):
+                    if budget.expired():
+                        budget.note_skipped(p)
+                        continue
                     if os.path.isdir(p):
-                        s = dir_size(p, errors)
+                        s = dir_size(p, errors, budget)
                         if s > 0:
                             out["categories"][p] = s
                             total += s
@@ -221,9 +285,15 @@ def main():
     prog = Progress("ProgramData")
     if os.path.isdir(pd):
         for root, _, files in os.walk(pd):
+            if budget.expired():
+                budget.note_skipped(pd)
+                break
             if "QQPCMgr" in root:  # never touch QQ PCMgr protected data
                 continue
             for f in files:
+                if budget.expired():
+                    budget.note_skipped(pd)
+                    break
                 low = f.lower()
                 if low.endswith(junk_ext) or (low.endswith(".log")):
                     fp = os.path.join(root, f)
@@ -244,6 +314,17 @@ def main():
                         cap += 1
     prog.done()
 
+    elapsed = round(time.monotonic() - started, 2)
+    complete = (not budget.expired()
+                and not budget.timed_out_paths
+                and not budget.skipped_paths)
+    out["scan"] = {
+        "complete": complete,
+        "max_seconds": budget.limit,
+        "elapsed_seconds": elapsed,
+        "timed_out_paths": budget.timed_out_paths,
+        "skipped_paths": budget.skipped_paths,
+    }
     out["warnings"] = summarize_errors(errors)
     out["total_bytes"] = total
     out["total_gb"] = round(total / 1024 / 1024 / 1024, 2)
@@ -252,6 +333,16 @@ def main():
                    "for VSS run vssadmin list shadowstorage. "
                    "QQPCMgr *.db is kernel-protected and excluded.")
     print(json.dumps(out, ensure_ascii=False))
+
+    if not complete:
+        try:
+            sys.stderr.write(
+                "[WARN] Scan stopped after %ss (limit %ss): result is PARTIAL. "
+                "Do NOT treat it as a complete inventory. Re-run with a larger "
+                "--max-seconds, or scan the slow roots separately.\n"
+                % (elapsed, budget.limit))
+        except Exception:
+            pass
 
     if args.html:
         write_html(out, args.html, args.lang)

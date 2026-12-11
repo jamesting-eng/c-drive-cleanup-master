@@ -1,9 +1,9 @@
 # C-drive Cleanup Master (c-drive-cleanup-master)
 
-> A safe Windows C: drive cleanup workflow — **measure / scan / delete** with **red lines** and an **11-item pitfalls checklist**.
+> A safe Windows C: drive cleanup workflow — **measure / scan / delete** with **red lines**, a **pitfalls checklist**, and a **bounded scan time budget**.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-yellow)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.11.0-blue)
 ![Stages](https://img.shields.io/badge/stages-6%2B-orange)
 ![Pitfalls](https://img.shields.io/badge/pitfalls-15-red)
 
@@ -11,7 +11,7 @@
 
 Running out of C: drive space is the most common Windows pain. 99% of online "cleanup guides" only teach `cleanmgr` / `DISM`. They don't tell you **what absolutely must not be deleted**, nor **what looks deletable but will silently break things** (QQPCMgr live mirroring, the parts of `WinSxS` you really can't touch, Windows per-volume Recycle Bins, VSS, parent-directory mtime lies, ...).
 
-This skill encodes "what not to touch" and "how to touch what you can" as a **red-lines + 11-pitfalls checklist + 6-stage pipeline**. Every stage has a red-line gate. Every pitfall has been hit in production with full evidence. All deletions go through the Windows Recycle Bin (`FOF_ALLOWUNDO`) and are fully reversible.
+This skill encodes "what not to touch" and "how to touch what you can" as a **red-lines + pitfalls checklist + 6-stage pipeline**. Every stage has a red-line gate. Every pitfall has been hit in production with full evidence. All deletions go through the Windows Recycle Bin (`FOF_ALLOWUNDO`) and are fully reversible.
 
 ## Features
 
@@ -21,17 +21,19 @@ This skill encodes "what not to touch" and "how to touch what you can" as a **re
 - 💬 **WeChat cleanup sub-module** — 4 scripts: backup redundancy detection / md5 content dedup / safe recycle execution
 - ↩️ **Fully reversible** — every delete lands in the Windows Recycle Bin, recoverable on misclick
 - 🛡️ **Recycle-bin-first policy** — v1.3.0+: every file goes to the Recycle Bin first and you empty it manually; direct permanent deletion is strictly forbidden (no `rm -rf`, no `del /S /Q`)
-- 🌐 **Dual-publish** — GitHub (English, this repo) + SkillHub (Chinese, skillId 187879)
+- ⏱️ **Bounded scan (v1.11.0)** — `--max-seconds N` stops a long inventory on time and marks the result `scan.complete=false` in JSON plus a bilingual HTML warning; a partial result can never masquerade as a clean full scan
+- 🌐 **Dual-publish** — GitHub (English, this repo) + SkillHub (Chinese, same slug)
 
 ## 30-second quickstart
 
 ```bash
-# 1) Read SKILL.md  <- the master doc (red lines + 6 stages + 11 pitfalls)
+# 1) Read SKILL.md  <- the master doc (red lines + 6 stages + pitfalls)
 # 2) Measure baseline
 python scripts/measure_free.py
 
-# 3) Scan safe targets (read-only)
+# 3) Scan safe targets (read-only); optional time cap for huge trees
 python scripts/scan_safe_targets.py
+python scripts/scan_safe_targets.py --max-seconds 120 --html scan_report.html
 
 # 4) Optional: WeChat cleanup quartet
 python scripts/wechat_analyze.py             # whole-tree inventory
@@ -74,9 +76,9 @@ python scripts/clean_system_junk.py --confirm
 
 ## Docs & License
 
-- 📖 **Master doc**: [SKILL.md](SKILL.md) — full spec (6 stages / 11 pitfalls / red lines / script usage)
+- 📖 **Master doc**: [SKILL.md](SKILL.md) — full spec (6 stages / pitfalls / red lines / script usage / capability boundaries)
 - 📜 **License**: [LICENSE](LICENSE) (MIT)
-- 🇨🇳 **SkillHub Chinese edition**: skillId 187879 ("C Drive Cleanup Master") — also published as the Chinese sibling under user `user_839f3063`
+- 🇨🇳 **SkillHub Chinese edition**: same slug under namespace `user_839f3063` (Chinese copy; GitHub stays English)
 - ✍️ **Author**: [@jamesting-eng](https://github.com/jamesting-eng)
 
 ## Suitable / Not suitable
